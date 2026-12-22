@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>حاسبة صفقات الأسهم | IBKR</title>
+  <script>
+    // يطبّق الثيم قبل رسم الصفحة عشان مايحصلش وميض
+    (function () {
+      var t;
+      try {t = localStorage.getItem('theme');} catch (e) { }
+      if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/css/style.css">
+  <script src="assets/js/calculator.js" defer></script>
+  <script src="assets/js/alerts.js" defer></script>
+</head>
+
+<body>
+  <nav class="nav">
+    <div class="nav-in">
+      <a class="brand" href="#top">
+        <span class="logo">↗</span>
+        <span><span class="title">OSTrading</span><span class="sub">حاسبة صفقات الأسهم</span></span>
+      </a>
+      <div class="nav-links">
+        <a href="#lk">فاحص السهم</a>
+        <a href="#al">منبّه الأسعار</a>
+        <a href="#calc">حاسبة الصفقة</a>
+        <a href="#results">السيناريوهات</a>
+      </div>
+      <button type="button" id="themeBtn" class="theme-btn"></button>
+    </div>
+  </nav>
+
+  <main class="wrap" id="top">
+
+    <section id="lk">
+      <div class="lk-head">
+        <h2>فاحص السهم</h2>
+        <div id="mkt_clock" class="mkt-clock" aria-live="polite">جاري حساب وقت السوق…</div>
+      </div>
+      <form class="row" id="lk_f">
+        <input id="lk_sym" placeholder="AAPL" autocomplete="off" autocapitalize="characters">
+        <button type="submit">جلب</button>
+        <button type="button" id="lk_clear" class="btn-clear">أمسح</button>
+      </form>
+      <div id="lk_msg"></div>
+      <div class="lgrid" id="lk_out"></div>
+    </section>
+
+    <section id="al">
+      <h2>منبّه الأسعار</h2>
+      <form id="al_f">
+        <input id="al_sym" placeholder="السهم: F" required autocomplete="off">
+        <input id="al_p1" type="number" step="any" min="0.0001" placeholder="السعر" required>
+        <input id="al_p2" type="number" step="any" min="0.0001" placeholder="إلى (اختياري)">
+        <button type="submit">أضف التنبيه</button>
+      </form>
+      <div class="al-bar">
+        <span id="al_status">ضيف سهم وسعر عشان تبدأ المراقبة</span>
+        <div class="al-actions">
+          <button id="al_mute_all" type="button">إسكات الكل</button>
+          <button id="al_test" type="button">جرّب الصوت</button>
+        </div>
+      </div>
+      <div id="al_list"></div>
+    </section>
+
+    <div class="grid" id="calc">
+      <section class="panel inputs">
+        <h2 class="section">بيانات الصفقة</h2>
+        <div class="fields">
+          <div class="field"><label>رأس المال المتاح (USD)</label><input id="capital" type="number" min="0" step="0.01"
+              value="1000"></div>
+          <div class="field"><label for="sharesInput">عدد الأسهم (الكمية)</label><input id="sharesInput" type="number"
+              min="0" step="1" value="0"></div>
+          <div class="field">
+            <label for="entry">سعر الدخول المتوقع ($)</label>
+            <div class="input-wrap">
+              <input id="entry" type="number" min="0.0001" step="0.0001" value="2">
+              <button type="button" id="resetEntry" class="mini-reset" title="مسح سعر الدخول فقط">↺ مسح</button>
+            </div>
+          </div>
+          <div class="field"><label>حركة السعر لكل مستوى ($)</label><input id="step" type="number" min="0.0001"
+              step="0.01" value="0.02"></div>
+          <div class="field"><label>عدد مستويات الربح والخسارة</label><input id="levels" type="number" min="1" max="30"
+              step="1" value="10"></div>
+          <div class="field"><label>نسبة الاحتياطي من رأس المال (%)</label><input id="reserve" type="number" min="0"
+              max="99" step="0.5" value="0"></div>
+          <div class="field"><label>نوع عمولة IBKR</label>
+            <select id="plan">
+              <option value="tiered">IBKR Pro — Tiered</option>
+              <option value="fixed">IBKR Pro — Fixed</option>
+            </select>
+          </div>
+          <div class="field" id="tierField">
+            <label>حجم التداول الشهري (Tiered فقط)</label>
+            <select id="volumeTier">
+              <option value="1">≤ 300,000 سهم (0.0035$)</option>
+              <option value="2">300,001 - 3,000,000 سهم (0.0020$)</option>
+              <option value="3">3,000,001 - 20,000,000 سهم (0.0015$)</option>
+              <option value="4">20,000,001 - 100,000,000 سهم (0.0010$)</option>
+              <option value="5">> 100,000,000 سهم (0.0005$)</option>
+            </select>
+          </div>
+        </div>
+        <div class="toggleline"><label>احتساب الرسوم التقديرية:</label><span class="hint">عمولة الشراء والبيع + رسوم
+            المقاصة وCAT ورسوم SEC عند البيع. رسوم البورصة/ECN المتغيرة غير مضمونة.</span></div>
+      </section>
+
+      <aside class="panel summary">
+        <h2 class="section">ملخص التنفيذ</h2>
+        <div class="metrics">
+          <div class="metric primary">
+            <div class="k">عدد الأسهم المقترح</div>
+            <div class="v green" id="shares">—</div>
+          </div>
+          <div class="metric">
+            <div class="k">قيمة شراء الأسهم</div>
+            <div class="v" id="tradeValue">—</div>
+          </div>
+          <div class="metric">
+            <div class="k">عمولة الشراء المقدرة</div>
+            <div class="v" id="buyFee">—</div>
+          </div>
+          <div class="metric">
+            <div class="k">إجمالي المبلغ المستخدم</div>
+            <div class="v blue" id="used">—</div>
+          </div>
+        </div>
+        <div class="note" id="summaryNote">أدخل رأس المال وسعر الدخول لعرض حجم الصفقة.</div>
+      </aside>
+
+      <section class="panel tablepanel" id="results">
+        <div class="tablehead">
+          <h2 class="section">جدول سيناريوهات الخروج</h2>
+          <div class="legend">
+            <span><i class="dot" style="background:var(--green)"></i>ربح صافٍ</span>
+            <span><i class="dot" style="background:var(--red)"></i>خسارة صافية</span>
+          </div>
+        </div>
+        <div class="colbar" id="colbar"><span class="colbar-title">الأعمدة:</span></div>
+        <div class="tablewrap">
+          <table id="tbl">
+            <thead>
+              <tr>
+                <th>السيناريو</th>
+                <th>سعر الخروج</th>
+                <th>إجمالي قيمة الأسهم</th>
+                <th>فرق السعر / سهم</th>
+                <th>إجمالي الربح / الخسارة</th>
+                <th>عمولة البيع والرسوم</th>
+                <th>صافي النتيجة بعد كل الرسوم</th>
+              </tr>
+            </thead>
+            <tbody id="rows">
+              <tr>
+                <td colspan="7" class="empty">أدخل بيانات الصفقة لعرض النتائج.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <div class="foot">تنبيه مهم: هذه حاسبة تقديرية وليست كشف عمولات رسمي أو توصية استثمارية. راجع <a
+        href="https://brokerage.ibkr.com/en/pricing/commissions-stocks.php" target="_blank" rel="noopener">جدول IBKR
+        الرسمي للعمولات</a>.</div>
+  </main>
+  <script>
+    (function () {
+      var root = document.documentElement, btn = document.getElementById('themeBtn');
+      function paint() {
+        var light = root.dataset.theme === 'light';
+        btn.textContent = light ? '🌙' : '☀️';
+        btn.title = light ? 'الوضع الداكن' : 'الوضع الفاتح';
+        btn.setAttribute('aria-label', btn.title);
+      }
+      btn.onclick = function () {
+        root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+        try {localStorage.setItem('theme', root.dataset.theme);} catch (e) { }
+        paint();
+      };
+      paint();
+    })();
+  </script>
+</body>
+
+</html>
