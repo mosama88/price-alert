@@ -49,6 +49,52 @@
     } catch (e) {}
   };
 
+  // IBKR مش بيتعرف من الوركر، فالعلامة دي يدوية ومحفوظة لكل سهم
+  let restricted = {};
+  try {
+    restricted = JSON.parse(localStorage.getItem("restricted")) || {};
+  } catch (e) {}
+
+  // Bid/Ask لكل رمز
+  const books = {};
+
+  const toBook = (d) => ({
+    bid: pickNum(d, ["bid", "bp"]),
+    ask: pickNum(d, ["ask", "ap"]),
+  });
+  const validBook = (b) => b && b.bid > 0 && b.ask >= b.bid;
+
+  async function loadBook(sym, d) {
+    let book = toBook(d);
+    if (!validBook(book)) {
+      try {
+        const r = await fetch(API + "/quote?symbol=" + encodeURIComponent(sym), {
+          cache: "no-store",
+          signal: AbortSignal.timeout(8000),
+        });
+        const j = await r.json();
+        if (j?.ok && j.data) book = toBook(j.data);
+      } catch (e) {}
+    }
+    books[sym] = validBook(book) ? book : null;
+  }
+
+  function spreadHtml(sym) {
+    const b = books[sym];
+    if (!b) return "السبريد: —";
+    const sp = b.ask - b.bid;
+    const pct = (sp / ((b.ask + b.bid) / 2)) * 100;
+    const wide = sp > 0.05;
+    return (
+      '<span style="background:#0b1220;color:' +
+      (wide ? "#ff6b6b" : "#4ade80") +
+      ';padding:2px 8px;border-radius:6px">السبريد: ' +
+      n("$" + fmt(sp, 4) + " (" + pct.toFixed(2) + "%)") +
+      (wide ? " واسع" : "") +
+      "</span> Bid " + n(fmt(b.bid)) + " / Ask " + n(fmt(b.ask))
+    );
+  }
+
   function unlock() {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
     if (audio.state === "suspended") audio.resume();
@@ -104,10 +150,13 @@
                       (a.time ? " (آخر صفقة " + n(a.time) + ")" : "")
                     : "بجيب السعر…"
             }</small>
+            <small>${spreadHtml(a.sym)}</small>
+            ${restricted[a.sym] ? '<small><span style="background:#b91c1c;color:#fff;padding:2px 8px;border-radius:6px">⛔ مقيّد في IBKR (علامة منك)</span></small>' : ""}
           </div>
           <div class="al-actions">
             <button type="button" data-apply="${targetPx}">← دخول</button>
             ${a.hit && !a.silent ? `<button type="button" data-stop="${a.id}">وقّف الصوت</button>` : ""}
+            <button type="button" data-restrict="${a.sym}">${restricted[a.sym] ? "شيل القيد" : "علّم مقيّد"}</button>
             <button type="button" data-del="${a.id}">حذف</button>
           </div>
         </div>`;
@@ -143,10 +192,11 @@
 
   async function check() {
     const waiting = alerts.filter((a) => !a.hit);
-    if (busy || !waiting.length) return;
+    if (busy || !alerts.length) return;
     busy = true;
     try {
-      const symbols = [...new Set(waiting.map((a) => a.sym))].join(",");
+      const list = [...new Set(alerts.map((a) => a.sym))];
+      const symbols = list.join(",");
       const r = await fetch(
         API + "/quotes?symbols=" + encodeURIComponent(symbols),
         {
@@ -157,10 +207,14 @@
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
       waiting.forEach((a) => evaluate(a, j.data && j.data[a.sym]));
+      // السبريد بيتحدّث بعد التنبيه عشان مايأخرش الصوت
+      await Promise.all(list.map((sym) => loadBook(sym, j.data && j.data[sym])));
       el("al_status").textContent =
         "بيراقب، آخر فحص " + new Date().toLocaleTimeString("en-GB");
       save();
     } catch (e) {
+      // منعرضش سبريد قديم لو المراقبة وقفت
+      Object.keys(books).forEach((k) => delete books[k]);
       el("al_status").textContent =
         "⚠️ المراقبة واقفة، مش قادر أوصل للوركر: " + e.message;
     }
@@ -346,7 +400,15 @@
   const alList = el("al_list");
   if (alList) {
     alList.addEventListener("click", (e) => {
-      const { del, stop, apply } = e.target.dataset;
+      const { del, stop, apply, restrict } = e.target.dataset;
+      if (restrict) {
+        if (restricted[restrict]) delete restricted[restrict];
+        else restricted[restrict] = true;
+        try {
+          localStorage.setItem("restricted", JSON.stringify(restricted));
+        } catch (err) {}
+        render();
+      }
       if (apply && window.applyEntryToCalc) window.applyEntryToCalc(apply);
       if (del) alerts = alerts.filter((a) => a.id != del);
       if (stop) {
