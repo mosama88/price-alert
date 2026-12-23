@@ -100,20 +100,43 @@
     if (audio.state === "suspended") audio.resume();
   }
 
-  function beep() {
-    if (!audio) return;
-    [880, 1175, 880].forEach((f, i) => {
-      const o = audio.createOscillator(),
-        g = audio.createGain(),
-        t = audio.currentTime + i * 0.22;
-      o.type = "square";
-      o.frequency.value = f;
-      g.gain.value = 0.2;
-      o.connect(g);
-      g.connect(audio.destination);
-      o.start(t);
-      o.stop(t + 0.18);
-    });
+  // ====== إعدادات الصوت (غيّر هنا) ======
+  const TONES = [1047, 1319, 1568, 2093]; // النغمات: رقم أكبر = صوت أرفع
+  const WAVE = "triangle"; // square أو sine أو triangle أو sawtooth
+  const VOLUME = 0.5; // من 0 لـ 1
+  const GAP = 0.1; // المسافة بين النغمات بالثواني
+  const LENGTH = 0.09; // طول النغمة بالثواني
+  const SPEECH_RATE = 1.5; // سرعة النطق
+
+  // بينطق اسم السهم حرف حرف
+  function speak(syms) {
+    const tts = window.speechSynthesis;
+    if (!tts || tts.speaking || tts.pending) return;
+    const text = syms.map((s) => s.split("").join(" ")).join(". ");
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "en-US";
+    u.rate = SPEECH_RATE;
+    tts.speak(u);
+  }
+
+  function beep(syms = []) {
+    if (audio) {
+      TONES.forEach((f, i) => {
+        const o = audio.createOscillator(),
+          g = audio.createGain(),
+          t = audio.currentTime + i * GAP;
+        o.type = WAVE;
+        o.frequency.value = f;
+        g.gain.value = VOLUME;
+        o.connect(g);
+        g.connect(audio.destination);
+        o.start(t);
+        o.stop(t + LENGTH);
+      });
+    }
+    // النطق يبدأ بعد ما النغمة تخلص
+    if (syms.length)
+      setTimeout(() => speak(syms), (TONES.length * GAP + 0.05) * 1000);
   }
 
   function near(a) {
@@ -182,7 +205,7 @@
       a.hit = true;
       a.hitPrice = a.price;
       a.silent = false;
-      beep();
+      beep([a.sym]);
       if (window.Notification && Notification.permission === "granted") {
         new Notification(a.sym + " وصل للسعر", {
           body: "السعر الآن " + fmt(a.price),
@@ -393,6 +416,7 @@
       if (stop) {
         const item = alerts.find((a) => a.id == stop);
         if (item) item.silent = true;
+        window.speechSynthesis?.cancel();
       }
       if (rearm) {
         const item = alerts.find((a) => a.id == rearm);
@@ -415,6 +439,7 @@
   const muteAllBtn = el("al_mute_all");
   if (muteAllBtn) {
     muteAllBtn.addEventListener("click", () => {
+      window.speechSynthesis?.cancel();
       alerts.forEach((a) => {
         if (a.hit) a.silent = true;
       });
@@ -427,7 +452,7 @@
   if (testBtn) {
     testBtn.addEventListener("click", () => {
       unlock();
-      beep();
+      beep([alerts[0]?.sym || "AAPL"]);
     });
   }
 
@@ -435,7 +460,7 @@
 
   setInterval(() => {
     const ringing = alerts.filter((a) => a.hit && !a.silent);
-    if (ringing.length) beep();
+    if (ringing.length) beep(ringing.map((a) => a.sym));
     blink = !blink;
     document.title =
       ringing.length && blink ? "🟢 " + ringing[0].sym + " وصل!" : baseTitle;
