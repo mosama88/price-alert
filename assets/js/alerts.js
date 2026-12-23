@@ -156,6 +156,7 @@
           <div class="al-actions">
             <button type="button" data-apply="${targetPx}">← دخول</button>
             ${a.hit && !a.silent ? `<button type="button" data-stop="${a.id}">وقّف الصوت</button>` : ""}
+            ${a.hit ? `<button type="button" data-rearm="${a.id}">↻ إعادة تفعيل</button>` : ""}
             <button type="button" data-restrict="${a.sym}">${restricted[a.sym] ? "شيل القيد" : "علّم مقيّد"}</button>
             <button type="button" data-del="${a.id}">حذف</button>
           </div>
@@ -224,132 +225,91 @@
 
   // ============== فاحص السهم (#lk_f) ==============
   const lkForm = el("lk_f");
-  if (lkForm) {
-    lkForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const sym = el("lk_sym").value.trim().toUpperCase();
-      if (!sym) return;
+  let lkSym = "", // السهم اللي بيتحدّث تلقائي
+    lkSeq = 0, // عشان رد قديم مايغطّيش على سهم جديد
+    lkBusy = false;
 
-      const alSym = el("al_sym");
-      if (alSym) alSym.value = sym;
+  async function getJson(path) {
+    try {
+      const r = await fetch(API + path, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      return await r.json();
+    } catch (e) {
+      return null;
+    }
+  }
 
-      el("lk_msg").textContent = "جاري جلب بيانات " + sym + "...";
-      el("lk_out").innerHTML = "";
+  async function loadLookup() {
+    const sym = lkSym,
+      seq = lkSeq;
+    if (!sym || lkBusy) return;
+    lkBusy = true;
 
-      let price = null,
-        bid = null,
-        ask = null,
-        prevClose = null,
-        volume = null,
-        freeFloat = null,
-        source = "Worker",
-        session = "",
-        priceTime = null;
+    const s = encodeURIComponent(sym);
+    const [many, one] = await Promise.all([
+      getJson("/quotes?symbols=" + s), // نفس مصدر المنبّه
+      getJson("/quote?symbol=" + s), // لباقي البيانات
+    ]);
+    if (seq !== lkSeq) return;
+    lkBusy = false;
 
-      try {
-        const r = await fetch(
-          API + "/quote?symbol=" + encodeURIComponent(sym),
-          {
-            cache: "no-store",
-            signal: AbortSignal.timeout(8000),
-          },
-        );
-        const j = await r.json();
-        if (j?.ok && j.data) {
-          const d = j.data;
-          price = pickNum(d, ["price", "close", "last"]);
-          bid = pickNum(d, ["bid", "bp"]);
-          ask = pickNum(d, ["ask", "ap"]);
-          prevClose = pickNum(d, [
-            "previousClose",
-            "prevClose",
-            "prev_close_price",
-          ]);
-          volume = pickNum(d, ["volume", "vol"]);
-          freeFloat = pickNum(d, [
-            "floatShares",
-            "float_shares_outstanding",
-            "float_shares_outstanding_current",
-            "float_shares_actual",
-            "freeFloat",
-          ]);
-          source = j.source || source;
-          session = d.session || "";
-          priceTime = d.priceTime || null;
-        }
-      } catch (err) {}
+    const q = (many?.ok && many.data?.[sym]) || null;
+    const d = (one?.ok && one.data) || null;
+    const first = (keys) => pickNum(q, keys) ?? pickNum(d, keys);
 
-      if (
-        price == null ||
-        bid == null ||
-        ask == null ||
-        prevClose == null ||
-        volume == null ||
-        freeFloat == null
-      ) {
-        try {
-          const r2 = await fetch(
-            API + "/quotes?symbols=" + encodeURIComponent(sym),
-            {
-              cache: "no-store",
-              signal: AbortSignal.timeout(8000),
-            },
-          );
-          const j2 = await r2.json();
-          const q = j2?.data?.[sym];
-          if (j2?.ok && q) {
-            if (price == null) price = pickNum(q, ["price", "close", "last"]);
-            if (bid == null) bid = pickNum(q, ["bid", "bp"]);
-            if (ask == null) ask = pickNum(q, ["ask", "ap"]);
-            if (prevClose == null)
-              prevClose = pickNum(q, ["previousClose", "prevClose"]);
-            if (volume == null) volume = pickNum(q, ["volume", "vol"]);
-            if (freeFloat == null)
-              freeFloat = pickNum(q, [
-                "floatShares",
-                "float_shares_outstanding",
-                "float_shares_outstanding_current",
-                "float_shares_actual",
-                "freeFloat",
-              ]);
-            if (source === "Worker") source = j2.feed || "Alpaca";
-          }
-        } catch (err) {}
-      }
+    const price = first(["price", "close", "last"]);
+    if (price == null) {
+      el("lk_msg").textContent = el("lk_out").innerHTML
+        ? "⚠️ التحديث واقف، الأرقام اللي تحت قديمة"
+        : "لم يتم العثور على بيانات لـ " + sym;
+      return;
+    }
 
-      if (price == null) {
-        el("lk_msg").textContent = "لم يتم العثور على بيانات لـ " + sym;
-        return;
-      }
+    // Bid و Ask لازم يبقوا من نفس المصدر
+    let book = toBook(q);
+    if (!validBook(book)) book = toBook(d);
+    const hasSpread = validBook(book);
+    const bid = hasSpread ? book.bid : null;
+    const ask = hasSpread ? book.ask : null;
 
-      const hasSpread = isNum(bid) && isNum(ask) && ask >= bid;
-      const spreadPx = hasSpread ? ask - bid : null;
-      const spreadPct =
-        hasSpread && price > 0 ? (spreadPx / price) * 100 : null;
-      const isDangerSpread = hasSpread && spreadPx > 0.05;
-      const spreadClass = !hasSpread
-        ? ""
-        : isDangerSpread
-          ? "red danger"
-          : "green";
-      const spreadSub = hasSpread
-        ? `${spreadPct.toFixed(2)}% — ${isDangerSpread ? "واسع (> $0.05)" : "ممتاز (≤ $0.05)"}`
-        : "غير متوفر";
+    const prevClose = first(["previousClose", "prevClose", "prev_close_price"]);
+    const volume = first(["volume", "vol"]);
+    const freeFloat = first([
+      "floatShares",
+      "float_shares_outstanding",
+      "float_shares_outstanding_current",
+      "float_shares_actual",
+      "freeFloat",
+    ]);
 
-      const sessionName =
-        { pre: "Pre-Market", post: "After Hours", regular: "Official" }[
-          session
-        ] || "";
-      el("lk_msg").textContent =
-        "المصدر: " +
-        source +
-        (sessionName ? " — " + sessionName : "") +
-        (priceTime
-          ? " (آخر صفقة " +
-            new Date(priceTime).toLocaleTimeString("en-GB") +
-            ")"
-          : "");
-      el("lk_out").innerHTML = `
+    const fromQuotes = pickNum(q, ["price", "close", "last"]) != null;
+    const source = (fromQuotes ? many.feed : one?.source) || "Worker";
+    const priceTime = fromQuotes ? q.t : d?.priceTime;
+    const sessionName =
+      { pre: "Pre-Market", post: "After Hours", regular: "Official" }[
+        d?.session
+      ] || "";
+
+    const spreadPx = hasSpread ? ask - bid : null;
+    const spreadPct = hasSpread ? (spreadPx / price) * 100 : null;
+    const isDangerSpread = hasSpread && spreadPx > 0.05;
+    const spreadClass = !hasSpread ? "" : isDangerSpread ? "red danger" : "green";
+    const spreadSub = hasSpread
+      ? `${spreadPct.toFixed(2)}% — ${isDangerSpread ? "واسع (> $0.05)" : "ممتاز (≤ $0.05)"}`
+      : "غير متوفر";
+
+    el("lk_msg").textContent =
+      "المصدر: " +
+      source +
+      (sessionName ? " — " + sessionName : "") +
+      (priceTime
+        ? " (آخر صفقة " + new Date(priceTime).toLocaleTimeString("en-GB") + ")"
+        : "") +
+      " — آخر تحديث " +
+      new Date().toLocaleTimeString("en-GB");
+    el("lk_out").innerHTML = `
         <div class="m"><div class="k">السعر</div><div class="v green">$${fmt(price)}</div></div>
         <div class="m"><div class="k">Bid</div><div class="v">$${fmt(bid)}</div></div>
         <div class="m"><div class="k">Ask</div><div class="v">$${fmt(ask)}</div></div>
@@ -362,6 +322,25 @@
         <div class="m"><div class="k">الفري فلوت (Float)</div><div class="v">${fmtBig(freeFloat)}</div></div>
         <div class="m"><div class="k">الإغلاق السابق</div><div class="v blue">$${fmt(prevClose)}</div></div>
       `;
+  }
+
+  function setLookup(sym) {
+    lkSym = sym;
+    lkSeq++;
+    lkBusy = false;
+    el("lk_msg").textContent = sym ? "جاري جلب بيانات " + sym + "..." : "";
+    el("lk_out").innerHTML = "";
+    loadLookup();
+  }
+
+  if (lkForm) {
+    lkForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const sym = el("lk_sym").value.trim().toUpperCase();
+      if (!sym) return;
+      const alSym = el("al_sym");
+      if (alSym) alSym.value = sym;
+      setLookup(sym);
     });
   }
 
@@ -400,7 +379,7 @@
   const alList = el("al_list");
   if (alList) {
     alList.addEventListener("click", (e) => {
-      const { del, stop, apply, restrict } = e.target.dataset;
+      const { del, stop, apply, restrict, rearm } = e.target.dataset;
       if (restrict) {
         if (restricted[restrict]) delete restricted[restrict];
         else restricted[restrict] = true;
@@ -414,6 +393,17 @@
       if (stop) {
         const item = alerts.find((a) => a.id == stop);
         if (item) item.silent = true;
+      }
+      if (rearm) {
+        const item = alerts.find((a) => a.id == rearm);
+        if (item) {
+          // side = 0 يخلّي الاتجاه يتحدد من جديد حسب السعر الحالي
+          Object.assign(item, { hit: false, silent: false, side: 0, price: null });
+          delete item.hitPrice;
+          save();
+          render();
+          check();
+        }
       }
       if (del || stop) {
         save();
@@ -454,7 +444,10 @@
   const timer = new Worker(
     URL.createObjectURL(new Blob(["setInterval(()=>postMessage(0),5000)"])),
   );
-  timer.onmessage = check;
+  timer.onmessage = () => {
+    check();
+    loadLookup();
+  };
 
   // ============== عدّاد جلسات السوق الأمريكي ==============
   const mktClock = el("mkt_clock");
@@ -567,8 +560,7 @@
         symInput.value = "";
         symInput.focus();
       }
-      if (el("lk_msg")) el("lk_msg").textContent = "";
-      if (el("lk_out")) el("lk_out").innerHTML = "";
+      setLookup("");
     });
   }
 
