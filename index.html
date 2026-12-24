@@ -9,7 +9,7 @@
     // يطبّق الثيم قبل رسم الصفحة عشان مايحصلش وميض
     (function () {
       var t;
-      try {t = localStorage.getItem('theme');} catch (e) { }
+      try { t = localStorage.getItem('theme'); } catch (e) { }
       if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
       document.documentElement.dataset.theme = t;
     })();
@@ -22,15 +22,16 @@
 <body>
   <nav class="nav">
     <div class="nav-in">
-      <a class="brand" href="#top">
+      <a class="brand" href="index.html">
         <span class="logo">↗</span>
         <span><span class="title">OSTrading</span><span class="sub">حاسبة صفقات الأسهم</span></span>
       </a>
       <div class="nav-links">
-        <a href="#lk">فاحص السهم</a>
-        <a href="#al">منبّه الأسعار</a>
-        <a href="#calc">حاسبة الصفقة</a>
-        <a href="#results">السيناريوهات</a>
+        <a href="index.html#lk">فاحص السهم</a>
+        <a href="index.html#al">منبّه الأسعار</a>
+        <a href="index.html#calc">حاسبة الصفقة</a>
+        <a href="index.html#results">السيناريوهات</a>
+        <a href="news.html" aria-current="page">الأخبار</a>
       </div>
       <button type="button" id="themeBtn" class="theme-btn"></button>
     </div>
@@ -182,7 +183,7 @@
       }
       btn.onclick = function () {
         root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
-        try {localStorage.setItem('theme', root.dataset.theme);} catch (e) { }
+        try { localStorage.setItem('theme', root.dataset.theme); } catch (e) { }
         paint();
       };
       paint();

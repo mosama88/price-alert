@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="theme-color" content="#080d18">
+    <title>الأخبار المؤثرة | OSTrading</title>
+    <script>
+        // تطبيق الثيم قبل رسم الصفحة لتجنب الوميض.
+        (function () {
+            var theme;
+            try { theme = localStorage.getItem('theme'); } catch (e) { }
+            if (!theme) {
+                theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+            }
+            document.documentElement.dataset.theme = theme;
+        })();
+    </script>
+    <!-- نفس ملف التصميم العام المستخدم في index.html -->
+    <link rel="stylesheet" href="assets/css/style.css">
+    <!-- تنسيقات خاصة بصفحة الأخبار فقط -->
+    <link rel="stylesheet" href="assets/css/news.css">
+    <script src="assets/js/news.js" defer></script>
+</head>
+
+<body>
+    <nav class="nav">
+        <div class="nav-in">
+            <a class="brand" href="index.html">
+                <span class="logo">↗</span>
+                <span>
+                    <span class="title">OSTrading</span>
+                    <span class="sub">حاسبة صفقات الأسهم</span>
+                </span>
+            </a>
+
+            <div class="nav-links">
+                <a href="index.html#lk">فاحص السهم</a>
+                <a href="index.html#al">منبّه الأسعار</a>
+                <a href="index.html#calc">حاسبة الصفقة</a>
+                <a href="index.html#results">السيناريوهات</a>
+                <a href="news.html" aria-current="page">الأخبار</a>
+            </div>
+
+            <button type="button" id="themeBtn" class="theme-btn" aria-label="تغيير المظهر"></button>
+        </div>
+    </nav>
+
+    <main class="wrap news-page" id="top">
+        <section class="news-hero panel" aria-labelledby="news-title">
+            <div class="news-hero-top">
+                <div class="news-heading">
+                    <div class="news-eyebrow"><span class="news-live-dot"></span> MARKET INTELLIGENCE</div>
+                    <h1 id="news-title">الأخبار المؤثرة على الأسهم</h1>
+                    <p class="news-lead">
+                        تابع الأخبار الجوهرية التي قد تحرك أسهمك. الترتيب حسب أهمية الحدث المحتملة،
+                        ثم حداثته ومدى ارتباطه بالشركة.
+                    </p>
+                </div>
+
+                <div class="news-hero-mark" aria-hidden="true">
+                    <span class="news-mark-icon">↗</span>
+                    <span class="news-mark-label">NEWS<br>IMPACT</span>
+                </div>
+            </div>
+
+            <div class="news-divider"></div>
+
+            <form id="nw_f" class="nw-form news-form" autocomplete="off">
+                <div style="display: none;">
+                    <div class="field news-key-field">
+                        <label for="nw_key">مفتاح Finnhub</label>
+                        <input id="nw_key" type="password" autocomplete="off" placeholder="أدخل API key"
+                            spellcheck="false">
+                        <small>يُحفظ في متصفحك فقط.</small>
+                    </div>
+                </div>
+
+
+                <div class="field news-symbol-field">
+                    <label for="nw_sym_input">أضف سهم لقائمة المتابعة <span>حتى 15 رمز</span></label>
+                    <div class="news-add-row">
+                        <input id="nw_sym_input" maxlength="10" inputmode="latin" autocomplete="off"
+                            autocapitalize="characters" spellcheck="false" placeholder="مثال: AAPL">
+                        <button type="button" id="nw_add_btn" class="news-add-btn">
+                            <span aria-hidden="true">＋</span> Add
+                        </button>
+                    </div>
+                    <small>اكتب رمز سهم واحد ثم اضغط Add لإضافته إلى الجدول.</small>
+                </div>
+
+                <section class="news-watchlist" aria-labelledby="nw_watchlist_title">
+                    <div class="news-watchlist-head">
+                        <div>
+                            <h3 id="nw_watchlist_title">قائمة الأسهم</h3>
+                            <p>الأسهم التي سيتم جلب الأخبار الخاصة بها</p>
+                        </div>
+                        <span class="news-count" id="nw_count">0 / 15</span>
+                    </div>
+                    <div class="news-table-wrap">
+                        <table class="news-symbol-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">رمز السهم</th>
+                                    <th scope="col">الإجراء</th>
+                                </tr>
+                            </thead>
+                            <tbody id="nw_syms_table">
+                                <tr>
+                                    <td colspan="2" class="news-table-empty">لسه مفيش أسهم. اكتب رمز واضغط Add.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <button type="submit" id="nw_btn" class="news-submit">
+                    <span>هات الأخبار</span>
+                    <span class="news-submit-icon" aria-hidden="true">←</span>
+                </button>
+            </form>
+
+            <div class="news-footnote">
+                <span class="news-footnote-icon">i</span>
+                <span>
+                    التقييم تقديري لطبيعة الحدث وليس توقعًا لحركة السعر أو توصية استثمارية.
+                    <a href="https://finnhub.io/register" target="_blank" rel="noopener noreferrer">الحصول على مفتاح
+                        Finnhub</a>.
+                </span>
+            </div>
+
+            <div id="nw_msg" class="news-status note" aria-live="polite">
+                أضف الأسهم إلى الجدول، ثم اضغط «هات الأخبار».
+            </div>
+        </section>
+
+        <section class="news-results" aria-labelledby="news-results-title">
+            <div class="news-results-head">
+                <div>
+                    <div class="news-eyebrow">YOUR WATCHLIST</div>
+                    <h2 id="news-results-title">أهم الأخبار</h2>
+                    <p>الأخبار مرتبة من الأعلى تأثيرًا إلى الأقل.</p>
+                </div>
+
+                <div class="news-legend" aria-label="مفتاح الألوان">
+                    <span><i class="legend-dot legend-high"></i> تأثير مرتفع</span>
+                    <span><i class="legend-dot legend-mid"></i> متوسط</span>
+                    <span><i class="legend-dot legend-low"></i> محدود</span>
+                </div>
+            </div>
+
+            <div id="nw_list" class="news-list" aria-live="polite"></div>
+        </section>
+
+        <footer class="news-footer">
+            <span>OSTrading</span>
+            <span>بيانات الأخبار من Finnhub · الترجمة آلية · التقييم ليس توصية استثمارية</span>
+        </footer>
+    </main>
+
+    <script>
+        (function () {
+            var root = document.documentElement;
+            var btn = document.getElementById('themeBtn');
+
+            function paintThemeButton() {
+                var light = root.dataset.theme === 'light';
+                btn.textContent = light ? '🌙' : '☀️';
+                btn.title = light ? 'الوضع الداكن' : 'الوضع الفاتح';
+                btn.setAttribute('aria-label', btn.title);
+            }
+
+            btn.addEventListener('click', function () {
+                root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+                try { localStorage.setItem('theme', root.dataset.theme); } catch (e) { }
+                paintThemeButton();
+            });
+
+            paintThemeButton();
+        })();
+    </script>
+</body>
+
+</html>
