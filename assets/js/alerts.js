@@ -42,18 +42,18 @@
     blink = false;
   try {
     alerts = JSON.parse(localStorage.getItem("alerts")) || [];
-  } catch (e) {}
+  } catch (e) { }
   const save = () => {
     try {
       localStorage.setItem("alerts", JSON.stringify(alerts));
-    } catch (e) {}
+    } catch (e) { }
   };
 
   // IBKR مش بيتعرف من الوركر، فالعلامة دي يدوية ومحفوظة لكل سهم
   let restricted = {};
   try {
     restricted = JSON.parse(localStorage.getItem("restricted")) || {};
-  } catch (e) {}
+  } catch (e) { }
 
   // Bid/Ask لكل رمز
   const books = {};
@@ -74,7 +74,7 @@
         });
         const j = await r.json();
         if (j?.ok && j.data) book = toBook(j.data);
-      } catch (e) {}
+      } catch (e) { }
     }
     books[sym] = validBook(book) ? book : null;
   }
@@ -108,6 +108,10 @@
   const LENGTH = 0.09; // طول النغمة بالثواني
   const SPEECH_RATE = 1.5; // سرعة النطق
 
+  // ملف صوت من اختيارك، مثلاً "assets/sounds/alert.mp3" (سيبه فاضي للنغمة العادية)
+  const SOUND_FILE = "assets/sounds/alert.mp3";
+  const player = SOUND_FILE ? new Audio(SOUND_FILE) : null;
+
   // بينطق اسم السهم حرف حرف
   function speak(syms) {
     const tts = window.speechSynthesis;
@@ -120,6 +124,14 @@
   }
 
   function beep(syms = []) {
+    if (player) {
+      if (!player.paused) return; // الصوت لسه شغال
+      player.volume = VOLUME;
+      player.currentTime = 0;
+      player.onended = () => syms.length && speak(syms);
+      player.play().catch(() => { });
+      return;
+    }
     if (audio) {
       TONES.forEach((f, i) => {
         const o = audio.createOscillator(),
@@ -161,18 +173,17 @@
         <div class="al-row ${a.hit ? "hit" : near(a) ? "near" : ""}">
           <div>
             <b>${n(a.sym)}</b> ${n(a.lo === a.hi ? fmt(a.lo) : fmt(a.lo) + " – " + fmt(a.hi))}
-            <small>${
-              a.hit
-                ? "✅ وصل للسعر عند " + n(fmt(a.hitPrice))
-                : a.error
-                  ? a.error
-                  : a.price
-                    ? (near(a) ? "قرّب جداً، " : "") +
-                      "الآن " +
-                      n(fmt(a.price)) +
-                      (a.time ? " (آخر صفقة " + n(a.time) + ")" : "")
-                    : "بجيب السعر…"
-            }</small>
+            <small>${a.hit
+            ? "✅ وصل للسعر عند " + n(fmt(a.hitPrice))
+            : a.error
+              ? a.error
+              : a.price
+                ? (near(a) ? "قرّب جداً، " : "") +
+                "الآن " +
+                n(fmt(a.price)) +
+                (a.time ? " (آخر صفقة " + n(a.time) + ")" : "")
+                : "بجيب السعر…"
+          }</small>
             <small>${spreadHtml(a.sym)}</small>
             ${restricted[a.sym] ? '<small><span style="background:#b91c1c;color:#fff;padding:2px 8px;border-radius:6px">⛔ مقيّد في IBKR (علامة منك)</span></small>' : ""}
           </div>
@@ -196,6 +207,7 @@
     a.error = "";
     a.price = Number(d.price);
     a.time = d.t ? new Date(d.t).toLocaleTimeString("en-GB") : "";
+    if (d.t && Date.now() - Date.parse(d.t) > 15 * 60000) a.time += " ⚠️ قديم";
     if (a.side === 0) a.side = a.price < a.lo ? -1 : a.price > a.hi ? 1 : 2;
     if (
       a.side === 2 ||
@@ -297,7 +309,8 @@
     const bid = hasSpread ? book.bid : null;
     const ask = hasSpread ? book.ask : null;
 
-    const prevClose = first(["previousClose", "prevClose", "prev_close_price"]);
+    const prevKeys = ["previousClose", "prevClose", "prev_close_price"];
+    const prevClose = pickNum(d, prevKeys) ?? pickNum(q, prevKeys);
     const volume = first(["volume", "vol"]);
     const freeFloat = first([
       "floatShares",
@@ -312,7 +325,7 @@
     const priceTime = fromQuotes ? q.t : d?.priceTime;
     const sessionName =
       { pre: "Pre-Market", post: "After Hours", regular: "Official" }[
-        d?.session
+      d?.session
       ] || "";
 
     const spreadPx = hasSpread ? ask - bid : null;
@@ -323,7 +336,9 @@
       ? `${spreadPct.toFixed(2)}% — ${isDangerSpread ? "واسع (> $0.05)" : "ممتاز (≤ $0.05)"}`
       : "غير متوفر";
 
+    const stale = priceTime && Date.now() - Date.parse(priceTime) > 15 * 60000;
     el("lk_msg").textContent =
+      (stale ? "⚠️ سعر قديم — " : "") +
       "المصدر: " +
       source +
       (sessionName ? " — " + sessionName : "") +
@@ -408,7 +423,7 @@
         else restricted[restrict] = true;
         try {
           localStorage.setItem("restricted", JSON.stringify(restricted));
-        } catch (err) {}
+        } catch (err) { }
         render();
       }
       if (apply && window.applyEntryToCalc) window.applyEntryToCalc(apply);
@@ -417,6 +432,7 @@
         const item = alerts.find((a) => a.id == stop);
         if (item) item.silent = true;
         window.speechSynthesis?.cancel();
+        player?.pause();
       }
       if (rearm) {
         const item = alerts.find((a) => a.id == rearm);
@@ -440,6 +456,7 @@
   if (muteAllBtn) {
     muteAllBtn.addEventListener("click", () => {
       window.speechSynthesis?.cancel();
+      player?.pause();
       alerts.forEach((a) => {
         if (a.hit) a.silent = true;
       });
@@ -595,3 +612,8 @@
   render();
   check();
 })();
+
+
+
+
+// https://pixabay.com/sound-effects/search/square-wave/
