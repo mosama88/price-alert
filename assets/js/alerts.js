@@ -42,18 +42,18 @@
     blink = false;
   try {
     alerts = JSON.parse(localStorage.getItem("alerts")) || [];
-  } catch (e) { }
+  } catch (e) {}
   const save = () => {
     try {
       localStorage.setItem("alerts", JSON.stringify(alerts));
-    } catch (e) { }
+    } catch (e) {}
   };
 
   // IBKR مش بيتعرف من الوركر، فالعلامة دي يدوية ومحفوظة لكل سهم
   let restricted = {};
   try {
     restricted = JSON.parse(localStorage.getItem("restricted")) || {};
-  } catch (e) { }
+  } catch (e) {}
 
   // Bid/Ask لكل رمز
   const books = {};
@@ -74,7 +74,7 @@
         });
         const j = await r.json();
         if (j?.ok && j.data) book = toBook(j.data);
-      } catch (e) { }
+      } catch (e) {}
     }
     books[sym] = validBook(book) ? book : null;
   }
@@ -129,7 +129,7 @@
       player.volume = VOLUME;
       player.currentTime = 0;
       player.onended = () => syms.length && speak(syms);
-      player.play().catch(() => { });
+      player.play().catch(() => {});
       return;
     }
     if (audio) {
@@ -173,17 +173,18 @@
         <div class="al-row ${a.hit ? "hit" : near(a) ? "near" : ""}">
           <div>
             <b>${n(a.sym)}</b> ${n(a.lo === a.hi ? fmt(a.lo) : fmt(a.lo) + " – " + fmt(a.hi))}
-            <small>${a.hit
-            ? "✅ وصل للسعر عند " + n(fmt(a.hitPrice))
-            : a.error
-              ? a.error
-              : a.price
-                ? (near(a) ? "قرّب جداً، " : "") +
-                "الآن " +
-                n(fmt(a.price)) +
-                (a.time ? " (آخر صفقة " + n(a.time) + ")" : "")
-                : "بجيب السعر…"
-          }</small>
+            <small>${
+              a.hit
+                ? "✅ وصل للسعر عند " + n(fmt(a.hitPrice))
+                : a.error
+                  ? a.error
+                  : a.price
+                    ? (near(a) ? "قرّب جداً، " : "") +
+                      "الآن " +
+                      n(fmt(a.price)) +
+                      (a.time ? " (آخر صفقة " + n(a.time) + ")" : "")
+                    : "بجيب السعر…"
+            }</small>
             <small>${spreadHtml(a.sym)}</small>
             ${restricted[a.sym] ? '<small><span style="background:#b91c1c;color:#fff;padding:2px 8px;border-radius:6px">⛔ مقيّد في IBKR (علامة منك)</span></small>' : ""}
           </div>
@@ -208,6 +209,7 @@
     a.price = Number(d.price);
     a.time = d.t ? new Date(d.t).toLocaleTimeString("en-GB") : "";
     if (d.t && Date.now() - Date.parse(d.t) > 15 * 60000) a.time += " ⚠️ قديم";
+    if (d.delayed) a.time += " TradingView ممكن متأخر";
     if (a.side === 0) a.side = a.price < a.lo ? -1 : a.price > a.hi ? 1 : 2;
     if (
       a.side === 2 ||
@@ -325,7 +327,7 @@
     const priceTime = fromQuotes ? q.t : d?.priceTime;
     const sessionName =
       { pre: "Pre-Market", post: "After Hours", regular: "Official" }[
-      d?.session
+        d?.session
       ] || "";
 
     const spreadPx = hasSpread ? ask - bid : null;
@@ -339,6 +341,7 @@
     const stale = priceTime && Date.now() - Date.parse(priceTime) > 15 * 60000;
     el("lk_msg").textContent =
       (stale ? "⚠️ سعر قديم — " : "") +
+      ((fromQuotes ? q : d)?.delayed ? "TradingView (ممكن متأخر) — " : "") +
       "المصدر: " +
       source +
       (sessionName ? " — " + sessionName : "") +
@@ -423,7 +426,7 @@
         else restricted[restrict] = true;
         try {
           localStorage.setItem("restricted", JSON.stringify(restricted));
-        } catch (err) { }
+        } catch (err) {}
         render();
       }
       if (apply && window.applyEntryToCalc) window.applyEntryToCalc(apply);
@@ -432,7 +435,7 @@
         const item = alerts.find((a) => a.id == stop);
         if (item) item.silent = true;
         window.speechSynthesis?.cancel();
-        player?.pause();
+      player?.pause();
       }
       if (rearm) {
         const item = alerts.find((a) => a.id == rearm);
