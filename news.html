@@ -23,23 +23,14 @@
     <link rel="stylesheet" href="assets/css/news.css">
 
     <style>
-        .news-alert-bridge {
-            display:flex; align-items:center; justify-content:space-between; gap:12px;
-            flex-wrap:wrap; margin:14px 0 4px; padding:12px 14px;
-            border:1px solid #23624f; border-radius:13px;
-            background:linear-gradient(110deg, rgba(16,55,47,.58), rgba(16,36,58,.62));
-        }
-        .news-alert-bridge-copy { display:flex; align-items:center; gap:9px; color:var(--muted,#91a4bf); font-size:12px; }
-        .news-alert-bridge-dot { width:8px; height:8px; flex:none; border-radius:50%; background:#29e0a1; box-shadow:0 0 12px #29e0a188; }
-        .news-alert-audio-btn {
-            border:1px solid #2c8068; border-radius:10px; padding:9px 13px;
-            background:#10372f; color:#29e0a1; font:700 12px Tahoma,Arial,sans-serif;
-            cursor:pointer; white-space:nowrap;
-        }
-        .news-alert-audio-btn:hover { border-color:#29e0a1; filter:brightness(1.1); }
-        .news-alert-audio-btn.is-ready { background:#123d35; border-color:#29e0a1; }
-        [data-theme="light"] .news-alert-bridge { background:linear-gradient(110deg,#e4f6ee,#eef5ff); border-color:#9fd8c1; }
-        [data-theme="light"] .news-alert-audio-btn { background:#e4f6ee; color:#067a55; border-color:#9fd8c1; }
+      .news-alert-bridge{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:14px 0 4px;padding:12px 14px;border:1px solid #23624f;border-radius:13px;background:linear-gradient(110deg,rgba(16,55,47,.58),rgba(16,36,58,.62))}
+      .news-alert-bridge-copy{display:flex;align-items:center;gap:9px;color:var(--muted,#91a4bf);font-size:12px}
+      .news-alert-bridge-dot{width:8px;height:8px;flex:none;border-radius:50%;background:#29e0a1;box-shadow:0 0 12px #29e0a188}
+      .news-alert-audio-btn{border:1px solid #2c8068;border-radius:10px;padding:9px 13px;background:#10372f;color:#29e0a1;font:700 12px Tahoma,Arial,sans-serif;cursor:pointer;white-space:nowrap}
+      .news-alert-audio-btn:hover{border-color:#29e0a1;filter:brightness(1.1)}
+      .news-alert-audio-btn.is-ready{background:#123d35;border-color:#29e0a1}
+      [data-theme="light"] .news-alert-bridge{background:linear-gradient(110deg,#e4f6ee,#eef5ff);border-color:#9fd8c1}
+      [data-theme="light"] .news-alert-audio-btn{background:#e4f6ee;color:#067a55;border-color:#9fd8c1}
     </style>
     <script src="assets/js/news.js" defer></script>
     <script src="assets/js/alerts.js" defer></script>
@@ -88,19 +79,10 @@
 
             <div class="news-divider"></div>
             <div class="news-alert-bridge" role="status" aria-live="polite">
-                <div class="news-alert-bridge-copy">
-                    <span class="news-alert-bridge-dot" aria-hidden="true"></span>
-                    <span id="news_alert_text">مراقبة تنبيهات الأسعار ستعمل أثناء وجودك في صفحة الأخبار.</span>
-                </div>
-                <button type="button" id="al_sound_unlock" class="news-alert-audio-btn">
-                    <span aria-hidden="true">🔔</span> تفعيل صوت التنبيهات
-                </button>
+                <div class="news-alert-bridge-copy"><span class="news-alert-bridge-dot" aria-hidden="true"></span><span id="news_alert_text">مراقبة الأسعار والزخم تعمل أثناء وجودك في صفحة الأخبار.</span></div>
+                <button type="button" id="al_sound_unlock" class="news-alert-audio-btn">🔔 تفعيل صوت التنبيهات</button>
             </div>
-            <!-- عناصر داخلية يحتاجها alerts.js؛ واجهة إدارة التنبيهات تظل في index.html -->
-            <div hidden aria-hidden="true">
-                <span id="al_status">جاهز</span>
-                <div id="al_list"></div>
-            </div>
+            <div hidden aria-hidden="true"><span id="al_status">جاهز</span><div id="al_list"></div></div>
 
             <form id="nw_f" class="nw-form news-form" autocomplete="off">
                 <div style="display: none;">

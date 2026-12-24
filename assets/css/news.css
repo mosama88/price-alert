@@ -11,7 +11,7 @@
     --news-red: var(--red, #ff667d);
     --news-blue: var(--blue, #78aaff);
     --news-gold: var(--gold, #ffd477);
-    max-width: 1180px;
+    max-width: 1680px;
     padding-top: 30px;
 }
 

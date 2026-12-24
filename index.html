@@ -28,6 +28,8 @@
       </a>
       <div class="nav-links">
         <a href="index.html#lk">فاحص السهم</a>
+        <a href="index.html#momentum">رادار الزخم</a>
+        <a href="index.html#mom_setups">كاشف الإعدادات</a>
         <a href="index.html#al">منبّه الأسعار</a>
         <a href="index.html#calc">حاسبة الصفقة</a>
         <a href="index.html#results">السيناريوهات</a>
@@ -51,6 +53,85 @@
       </form>
       <div id="lk_msg"></div>
       <div class="lgrid" id="lk_out"></div>
+    </section>
+
+
+    <section id="momentum" class="momentum-panel" aria-labelledby="momentum-title">
+      <div class="momentum-head">
+        <div>
+          <div class="momentum-eyebrow">LIVE MARKET INTELLIGENCE</div>
+          <h2 class="section" id="momentum-title">رادار الزخم اللحظي</h2>
+          <p class="momentum-subtitle">سرعة الحركة، التسارع، زخم 5 و15 دقيقة، نشاط الحجم، VWAP، الاختراق والسيولة.</p>
+        </div>
+        <div class="momentum-status-wrap">
+          <span class="momentum-live-dot" aria-hidden="true"></span>
+          <span id="mom_status" aria-live="polite">أضف الأسهم لبدء التحليل</span>
+        </div>
+      </div>
+
+      <form id="mom_add_form" class="momentum-add-form" autocomplete="off">
+        <label for="mom_symbol">أضف سهم للرادار</label>
+        <div class="momentum-add-row">
+          <input id="mom_symbol" maxlength="10" placeholder="مثال: NVDA" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <button type="submit" class="momentum-add-btn">＋ إضافة للسكانر</button>
+          <button type="button" id="mom_refresh" class="momentum-refresh-btn">↻ تحديث الآن</button>
+        </div>
+        <div class="momentum-hint">حتى 15 سهم. القائمة محفوظة في متصفحك وتُستخدم أيضًا لمراقبة تنبيهات الزخم أثناء فتح صفحة الأخبار.</div>
+      </form>
+
+      <div class="momentum-table-head">
+        <div>
+          <strong>قائمة مراقبة الزخم</strong>
+          <span id="mom_count" class="momentum-count">0 / 15</span>
+        </div>
+        <span class="momentum-table-note">سرعة السعر تتحدث من عروض الأسعار كل 5 ثوانٍ؛ خطوط الأساس من شموع دقيقة كل 60 ثانية تقريبًا.</span>
+      </div>
+      <div class="momentum-table-wrap">
+        <table class="momentum-table">
+          <thead><tr>
+            <th>السهم</th><th>السعر</th><th>سرعة 1م</th><th>التسارع</th><th>زخم 5م</th><th>زخم 15م</th>
+            <th title="حجم آخر شمعة دقيقة مقارنة بمتوسط 20 شمعة دقيقة سابقة">حجم 1م / متوسط 20م</th><th>مقارنة VWAP</th><th>اختراق</th><th>السبريد</th><th>النشاط</th><th>إجراء</th>
+          </tr></thead>
+          <tbody id="mom_rows"><tr><td colspan="12" class="momentum-empty">لسه مفيش أسهم. اكتب رمز واضغط إضافة للسكانر.</td></tr></tbody>
+        </table>
+      </div>
+      <div class="momentum-legend">
+        <span><i class="mom-dot mom-dot-green"></i> زخم صاعد</span>
+        <span><i class="mom-dot mom-dot-red"></i> زخم هابط</span>
+        <span><i class="mom-dot mom-dot-muted"></i> مختلط / بيانات غير كافية</span>
+      </div>
+
+      <section id="mom_setups" class="momentum-setups" aria-labelledby="mom_setup_title">
+        <div class="momentum-setups-head">
+          <div>
+            <div class="momentum-eyebrow">TRADE SETUP DETECTOR</div>
+            <h3 id="mom_setup_title">كاشف الإعدادات الفنية</h3>
+            <p>يشرح حالة كل سهم والشروط المتحققة وما ينقص قبل اكتمال الإعداد. ✓ متحقق · × غير متحقق · ؟ بيانات غير متاحة.</p>
+          </div>
+          <span id="mom_setup_summary" class="momentum-setups-summary">بانتظار بيانات الرادار</span>
+        </div>
+        <div id="mom_setup_cards" class="momentum-setup-grid">
+          <div class="momentum-setup-empty">أضف أسهمًا للرادار وانتظر وصول بيانات حديثة لعرض تحليل الإعدادات.</div>
+        </div>
+        <div class="momentum-setup-note">«مكتمل الشروط» وصف فني مبني على المؤشرات المتاحة، وليس ضمانًا لاستمرار الحركة أو توصية بتنفيذ صفقة. البيانات الناقصة لا تُحسب كشرط متحقق.</div>
+      </section>
+
+      <div class="momentum-alerts">
+        <div class="momentum-alerts-head">
+          <div><strong>تنبيهات النشاط الذكي</strong><small>فعّل الشروط التي تريد سماع تنبيه عند تحققها.</small></div>
+          <span class="momentum-alerts-label">الإعدادات تُحفظ تلقائيًا</span>
+        </div>
+        <div class="momentum-alert-grid">
+          <label class="momentum-toggle"><input id="mom_alert_velocity" type="checkbox"><span>سرعة حركة استثنائية</span><input id="mom_velocity_threshold" class="mom-threshold" type="number" min="0.1" max="10" step="0.1" value="0.50"><em>% / دقيقة</em></label>
+          <label class="momentum-toggle"><input id="mom_alert_volume" type="checkbox"><span>انفجار حجم التداول</span><input id="mom_volume_threshold" class="mom-threshold" type="number" min="1.2" max="20" step="0.1" value="3"><em>× متوسط 20 دقيقة</em></label>
+          <label class="momentum-toggle"><input id="mom_alert_breakout" type="checkbox"><span>اختراق قمة / كسر قاع اليوم</span></label>
+          <label class="momentum-toggle"><input id="mom_alert_vwap" type="checkbox"><span>استعادة / فقدان VWAP</span></label>
+          <label class="momentum-toggle"><input id="mom_alert_spread" type="checkbox"><span>تحذير اتساع السبريد</span><input id="mom_spread_threshold" class="mom-threshold" type="number" min="0.05" max="5" step="0.05" value="0.50"><em>%</em></label>
+          <label class="momentum-toggle momentum-toggle-featured"><input id="mom_alert_setup" type="checkbox"><span>تنبيه عند اكتمال إعداد فني صاعد أو هابط</span></label>
+        </div>
+        <div id="mom_alert_status" class="momentum-alert-status" aria-live="polite">التنبيهات الذكية متوقفة حتى تفعّل الشروط المطلوبة.</div>
+      </div>
+      <p class="momentum-disclaimer">مؤشر النشاط تجميعي وصفي وليس احتمال نجاح أو توصية شراء/بيع. اختراقات القمة والقاع وحساب VWAP تعتمد على البيانات المتاحة من مزود الأسعار، وقد تختلف عن بيانات SIP الكاملة أو دفتر الأوامر.</p>
     </section>
 
     <section id="al">

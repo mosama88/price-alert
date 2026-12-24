@@ -43,77 +43,681 @@
   try {
     alerts = JSON.parse(localStorage.getItem("alerts")) || [];
   } catch (e) {}
-
-  // نفس قائمة التنبيهات تُستخدم في index وnews، مع قائد واحد للمراقبة
-  // حتى لا يتكرر طلب الأسعار أو صوت التنبيه عند فتح الصفحتين في تبويبين.
-  const MONITOR_LOCK_KEY = "ost_alert_monitor_lock_v1";
-  const TAB_ID = (window.crypto && crypto.randomUUID)
-    ? crypto.randomUUID()
-    : String(Date.now()) + "-" + Math.random().toString(36).slice(2);
-  const LOCK_TTL_MS = 20000;
-  let isMonitorLeader = false;
-
-  function readAlerts() {
-    try {
-      const stored = JSON.parse(localStorage.getItem("alerts"));
-      return Array.isArray(stored) ? stored : [];
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function updateNewsAlertStatus() {
-    const state = el("news_alert_text");
-    if (!state) return;
-    state.textContent = isMonitorLeader
-      ? "مراقبة تنبيهات الأسعار نشطة في هذه الصفحة."
-      : "مراقبة التنبيهات تعمل في تبويب آخر؛ لن يتكرر التنبيه مرتين.";
-  }
-
-  function acquireMonitorLock() {
-    const now = Date.now();
-    let current = null;
-    try { current = JSON.parse(localStorage.getItem(MONITOR_LOCK_KEY) || "null"); } catch (e) {}
-
-    if (!current || !current.owner || Number(current.expires) <= now || current.owner === TAB_ID) {
-      try {
-        localStorage.setItem(MONITOR_LOCK_KEY, JSON.stringify({ owner: TAB_ID, expires: now + LOCK_TTL_MS }));
-        const verify = JSON.parse(localStorage.getItem(MONITOR_LOCK_KEY) || "null");
-        isMonitorLeader = !!verify && verify.owner === TAB_ID;
-      } catch (e) {
-        // عند تعطيل localStorage لا نوقف التنبيهات في الصفحة الحالية.
-        isMonitorLeader = true;
-      }
-    } else {
-      isMonitorLeader = false;
-    }
-    updateNewsAlertStatus();
-    return isMonitorLeader;
-  }
-
-  function releaseMonitorLock() {
-    if (!isMonitorLeader) return;
-    try {
-      const current = JSON.parse(localStorage.getItem(MONITOR_LOCK_KEY) || "null");
-      if (current && current.owner === TAB_ID) localStorage.removeItem(MONITOR_LOCK_KEY);
-    } catch (e) {}
-    isMonitorLeader = false;
-  }
-
-  window.addEventListener("pagehide", releaseMonitorLock);
-  window.addEventListener("storage", (event) => {
-    if (event.key === "alerts") {
-      alerts = readAlerts();
-      render();
-    }
-    if (event.key === MONITOR_LOCK_KEY) updateNewsAlertStatus();
-  });
-
   const save = () => {
     try {
       localStorage.setItem("alerts", JSON.stringify(alerts));
     } catch (e) {}
   };
+
+
+  // ====== Shared monitor + Momentum Radar ======
+  // One tab owns price polling and momentum analysis. This prevents duplicate
+  // API requests and duplicate sounds when index.html and news.html are open.
+  const MONITOR_LOCK_KEY = "ost_alert_monitor_lock_v2";
+  const MOMENTUM_KEY = "ost_momentum_watchlist_v1";
+  const MOMENTUM_SETTINGS_KEY = "ost_momentum_settings_v1";
+  const MOMENTUM_COOLDOWN_KEY = "ost_momentum_cooldowns_v1";
+  const MOMENTUM_SNAPSHOT_KEY = "ost_momentum_snapshot_v1";
+  const TAB_ID = (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : String(Date.now()) + "-" + Math.random().toString(36).slice(2);
+  const LOCK_TTL_MS = 20000;
+  const MOMENTUM_MAX = 15;
+  const MOMENTUM_REFRESH_MS = 60000;
+  let isMonitorLeader = false;
+  let momentumBusy = false;
+  let nextMomentumRefresh = 0;
+  let momentumMetrics = {};
+  let momentumQuotes = {};
+  let lastSpreadBySymbol = {};
+
+  function readJson(key, fallback) {
+    try {
+      const value = localStorage.getItem(key);
+      return value ? JSON.parse(value) : fallback;
+    } catch (e) { return fallback; }
+  }
+  function writeJson(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+  }
+  function validSymbol(value) {
+    const sym = String(value || "").trim().toUpperCase();
+    return /^[A-Z][A-Z0-9.\-]{0,9}$/.test(sym) ? sym : "";
+  }
+  function cleanMomentumSymbols(items) {
+    const out = [];
+    (Array.isArray(items) ? items : []).forEach((value) => {
+      const sym = validSymbol(value);
+      if (sym && !out.includes(sym) && out.length < MOMENTUM_MAX) out.push(sym);
+    });
+    return out;
+  }
+  let momentumSymbols = cleanMomentumSymbols(readJson(MOMENTUM_KEY, []));
+  let momentumSettings = Object.assign({
+    velocity: false, volume: false, breakout: false, vwap: false, spread: false, setup: false,
+    velocityThreshold: 0.50, volumeThreshold: 3, spreadThreshold: 0.50
+  }, readJson(MOMENTUM_SETTINGS_KEY, {}));
+
+  function readAlerts() {
+    const stored = readJson("alerts", []);
+    return Array.isArray(stored) ? stored : [];
+  }
+  function acquireMonitorLock() {
+    const now = Date.now();
+    const current = readJson(MONITOR_LOCK_KEY, null);
+    const pageVisible = document.visibilityState !== "hidden";
+    const canTake = !current || !current.owner || Number(current.expires) <= now ||
+      current.owner === TAB_ID || (pageVisible && current.visible === false);
+    if (canTake && pageVisible) {
+      writeJson(MONITOR_LOCK_KEY, { owner: TAB_ID, expires: now + LOCK_TTL_MS, visible: true });
+      const verify = readJson(MONITOR_LOCK_KEY, null);
+      isMonitorLeader = !!verify && verify.owner === TAB_ID;
+    } else if (!pageVisible) {
+      if (current && current.owner === TAB_ID) {
+        writeJson(MONITOR_LOCK_KEY, { owner: TAB_ID, expires: now + 7000, visible: false });
+      }
+      isMonitorLeader = false;
+    } else {
+      isMonitorLeader = false;
+    }
+    updateNewsMonitorStatus();
+    return isMonitorLeader;
+  }
+  function releaseMonitorLock() {
+    const current = readJson(MONITOR_LOCK_KEY, null);
+    if (current && current.owner === TAB_ID) {
+      try { localStorage.removeItem(MONITOR_LOCK_KEY); } catch (e) {}
+    }
+    isMonitorLeader = false;
+  }
+  function updateNewsMonitorStatus() {
+    const status = el("news_alert_text");
+    if (!status) return;
+    status.textContent = isMonitorLeader
+      ? "مراقبة الأسعار والزخم نشطة من هذه الصفحة. اترك المتصفح مفتوحًا."
+      : "المراقبة تعمل من تبويب آخر؛ التنبيه لن يتكرر مرتين.";
+  }
+  function saveMomentumSymbols() {
+    writeJson(MOMENTUM_KEY, momentumSymbols);
+    const count = el("mom_count");
+    if (count) count.textContent = momentumSymbols.length + " / " + MOMENTUM_MAX;
+  }
+  function saveMomentumSettings() {
+    writeJson(MOMENTUM_SETTINGS_KEY, momentumSettings);
+  }
+  function persistMomentumSnapshot() {
+    const data = {};
+    momentumSymbols.forEach((sym) => { if (momentumMetrics[sym]) data[sym] = momentumMetrics[sym]; });
+    writeJson(MOMENTUM_SNAPSHOT_KEY, { at: Date.now(), symbols: momentumSymbols, data });
+  }
+  function loadMomentumSnapshot() {
+    const snapshot = readJson(MOMENTUM_SNAPSHOT_KEY, null);
+    if (snapshot && snapshot.data && typeof snapshot.data === "object") {
+      momentumMetrics = snapshot.data;
+      momentumSymbols = cleanMomentumSymbols(snapshot.symbols || momentumSymbols);
+      renderMomentum();
+    }
+  }
+  window.addEventListener("pagehide", releaseMonitorLock);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      const current = readJson(MONITOR_LOCK_KEY, null);
+      if (current && current.owner === TAB_ID) {
+        writeJson(MONITOR_LOCK_KEY, { owner: TAB_ID, expires: Date.now() + 7000, visible: false });
+      }
+      isMonitorLeader = false;
+      updateNewsMonitorStatus();
+      return;
+    }
+    if (acquireMonitorLock()) {
+      alerts = readAlerts();
+      render();
+      check();
+      nextMomentumRefresh = 0;
+      refreshMomentumBars(true);
+    }
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key === "alerts") { alerts = readAlerts(); render(); }
+    if (event.key === MOMENTUM_KEY) {
+      momentumSymbols = cleanMomentumSymbols(readJson(MOMENTUM_KEY, []));
+      renderMomentum();
+      nextMomentumRefresh = 0;
+    }
+    if (event.key === MOMENTUM_SETTINGS_KEY) {
+      momentumSettings = Object.assign({}, momentumSettings, readJson(MOMENTUM_SETTINGS_KEY, {}));
+      syncMomentumControls();
+    }
+    if (event.key === MOMENTUM_SNAPSHOT_KEY) loadMomentumSnapshot();
+    if (event.key === MONITOR_LOCK_KEY) updateNewsMonitorStatus();
+  });
+
+  const momentumNyPartsFmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  });
+  function nyParts(date) {
+    const parts = {};
+    momentumNyPartsFmt.formatToParts(date instanceof Date ? date : new Date(date)).forEach((p) => {
+      if (p.type !== "literal") parts[p.type] = p.value;
+    });
+    return parts;
+  }
+  function nyDateKey(t) {
+    const p = nyParts(t);
+    return p.year + "-" + p.month + "-" + p.day;
+  }
+  function nyMinuteOfDay(t) {
+    const p = nyParts(t);
+    return Number(p.hour) * 60 + Number(p.minute);
+  }
+  function pctChange(current, previous) {
+    return Number.isFinite(current) && Number.isFinite(previous) && previous > 0
+      ? (current / previous - 1) * 100 : null;
+  }
+  function activityScoreFor(m) {
+    const speedPts = Math.min(15, Math.abs(m.velocity1m || 0) / 0.50 * 15);
+    const accelerationPts = Math.min(10, Math.abs(m.acceleration || 0) / 0.25 * 10);
+    const momentum5Pts = Math.min(15, Math.abs(m.momentum5m || 0) / 1.25 * 15);
+    const momentum15Pts = Math.min(10, Math.abs(m.momentum15m || 0) / 2.5 * 10);
+    const volumePts = m.volumeRatio == null ? 0 : Math.min(15, m.volumeRatio / 3 * 15);
+    const breakoutPts = (m.breakHod || m.breakLod) ? 15 : 0;
+    const vwapDistancePct = m.vwap && m.vwap > 0 && m.price > 0 ? Math.abs((m.price / m.vwap - 1) * 100) : 0;
+    const vwapPts = Math.min(10, vwapDistancePct / 0.30 * 10);
+    const spreadPts = m.spreadPct == null ? 0 : m.spreadPct <= 0.15 ? 10 : m.spreadPct <= 0.35 ? 7 : m.spreadPct <= 0.75 ? 3 : 0;
+    return Math.max(0, Math.min(100, Math.round(speedPts + accelerationPts + momentum5Pts + momentum15Pts + volumePts + breakoutPts + vwapPts + spreadPts)));
+  }
+
+  function calculateMomentum(sym, bars, quote) {
+    const validBars = (Array.isArray(bars) ? bars : []).filter((b) =>
+      b && Number.isFinite(Number(b.c)) && Number(b.c) > 0 && Number.isFinite(Date.parse(b.t))
+    ).sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
+    if (validBars.length < 3) return { sym, error: "بيانات شموع غير كافية" };
+    const latestTime = Date.parse(validBars[validBars.length - 1].t);
+    const key = nyDateKey(latestTime);
+    const today = validBars.filter((b) => nyDateKey(Date.parse(b.t)) === key);
+    if (today.length < 3) return { sym, error: "بانتظار 3 شموع دقيقة على الأقل" };
+
+    const last = today[today.length - 1];
+    const prev = today[today.length - 2];
+    const prev2 = today[today.length - 3];
+    const prev3 = today[today.length - 4];
+    const quoteTime = quote && quote.t ? Date.parse(quote.t) : NaN;
+    const quoteFresh = Number.isFinite(quoteTime) && Date.now() - quoteTime <= 5 * 60000;
+    const quotePrice = quoteFresh && Number(quote.price) > 0 ? Number(quote.price) : null;
+    const price = quotePrice || Number(last.c);
+    const velocity1m = pctChange(price, Number(prev.c));
+    const previousMinuteMove = prev2 ? pctChange(Number(prev.c), Number(prev2.c)) : null;
+    const lastCompletedMove = pctChange(Number(last.c), Number(prev.c));
+    const acceleration = lastCompletedMove !== null && previousMinuteMove !== null
+      ? lastCompletedMove - previousMinuteMove : null;
+    const momentum5m = today.length >= 6 ? pctChange(price, Number(today[today.length - 6].c)) : null;
+    const momentum15m = today.length >= 16 ? pctChange(price, Number(today[today.length - 16].c)) : null;
+
+    const prior20 = today.slice(Math.max(0, today.length - 21), today.length - 1)
+      .map((b) => Number(b.v) || 0);
+    const avgVol20 = prior20.length === 20 ? prior20.reduce((a, b) => a + b, 0) / 20 : null;
+    const currentVol = Number(last.v) || 0;
+    const volumeRatio = avgVol20 > 0 ? currentVol / avgVol20 : null;
+
+    const regularBars = today.filter((b) => {
+      const minute = nyMinuteOfDay(Date.parse(b.t));
+      return minute >= 570 && minute < 960;
+    });
+    const vwapBars = regularBars.length ? regularBars : today;
+    const vwapCalc = (arr) => {
+      let pv = 0, vol = 0;
+      arr.forEach((b) => {
+        const typical = (Number(b.h || b.c) + Number(b.l || b.c) + Number(b.c)) / 3;
+        const v = Number(b.v) || 0;
+        pv += typical * v; vol += v;
+      });
+      return vol > 0 ? pv / vol : null;
+    };
+    const vwap = vwapCalc(vwapBars);
+    const latestIsVwapBar = vwapBars.length && Date.parse(vwapBars[vwapBars.length - 1].t) === latestTime;
+    const priorVwap = vwapCalc(latestIsVwapBar ? vwapBars.slice(0, -1) : vwapBars);
+    const previousClose = Number(prev.c);
+    const aboveVwap = vwap !== null && price >= vwap;
+    const reclaimedVwap = vwap !== null && priorVwap !== null && previousClose < priorVwap && price >= vwap;
+    const lostVwap = vwap !== null && priorVwap !== null && previousClose > priorVwap && price <= vwap;
+
+    const previousToday = today.slice(0, -1);
+    const priorHigh = previousToday.length ? Math.max.apply(null, previousToday.map((b) => Number(b.h || b.c))) : null;
+    const priorLow = previousToday.length ? Math.min.apply(null, previousToday.map((b) => Number(b.l || b.c))) : null;
+    const breakHod = priorHigh !== null && price > priorHigh;
+    const breakLod = priorLow !== null && price < priorLow;
+    const nearHod = priorHigh !== null && !breakHod && price >= priorHigh * 0.998;
+    const nearLod = priorLow !== null && !breakLod && price <= priorLow * 1.002;
+
+    const bid = quote && Number(quote.bid) > 0 ? Number(quote.bid) : null;
+    const ask = quote && Number(quote.ask) >= (bid || 0) && Number(quote.ask) > 0 ? Number(quote.ask) : null;
+    const mid = bid && ask ? (bid + ask) / 2 : null;
+    const spread = bid !== null && ask !== null ? ask - bid : null;
+    const spreadPct = spread !== null && mid > 0 ? spread / mid * 100 : null;
+    const ageMin = Math.max(0, (Date.now() - latestTime) / 60000);
+
+    const momentum = {
+      sym, price, velocity1m, acceleration, momentum5m, momentum15m,
+      velocityReferenceClose: Number(prev.c), previousMinuteMove,
+      momentum5ReferenceClose: today.length >= 6 ? Number(today[today.length - 6].c) : null,
+      momentum15ReferenceClose: today.length >= 16 ? Number(today[today.length - 16].c) : null,
+      currentVol, volumeRatio, vwap, aboveVwap, reclaimedVwap, lostVwap,
+      breakHod, breakLod, nearHod, nearLod, priorHigh, priorLow,
+      bid, ask, spread, spreadPct, direction: "مختلط", ageMin,
+      barTime: last.t, stale: ageMin > 4, dayKey: key
+    };
+    momentum.direction = (momentum5m !== null && momentum5m > 0.15 && aboveVwap) ? "صاعد" :
+      (momentum5m !== null && momentum5m < -0.15 && !aboveVwap) ? "هابط" : "مختلط";
+    momentum.activityScore = activityScoreFor(momentum);
+    momentum.setup = deriveTradeSetup(momentum);
+    return momentum;
+  }
+  function signedPct(value, digits = 2) {
+    if (!Number.isFinite(value)) return "—";
+    return (value > 0 ? "+" : "") + value.toFixed(digits) + "%";
+  }
+  function cell(text, cls, dir) {
+    const td = document.createElement("td");
+    if (cls) td.className = cls;
+    if (dir) td.dir = dir;
+    td.textContent = text;
+    return td;
+  }
+
+  // كاشف الإعدادات: يصف توافق المؤشرات ولا يحوّل النقاط إلى احتمال نجاح.
+  function deriveTradeSetup(m) {
+    if (!m || m.error || (m.loading && !m.price)) return {
+      key: "waiting", title: "بانتظار بيانات كافية", tone: "neutral",
+      summary: (m && m.error) || "أضف السهم وانتظر وصول الشموع وعرض سعر حديث.",
+      checks: [], passed: 0, known: 0, total: 8, priority: 0
+    };
+    if (m.stale) return {
+      key: "stale", title: "البيانات قديمة", tone: "neutral",
+      summary: "آخر شمعة أقدم من حداثة البيانات المطلوبة؛ لا تعتمد على الإعداد قبل التحديث.",
+      checks: [], passed: 0, known: 0, total: 8, priority: 0
+    };
+
+    const finite = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+    const bull = [
+      ["سرعة الحركة موجبة", finite(m.velocity1m) ? m.velocity1m > 0.10 : null],
+      ["التسارع يدعم الصعود", finite(m.acceleration) ? m.acceleration > 0 : null],
+      ["زخم 5 دقائق صاعد", finite(m.momentum5m) ? m.momentum5m >= 0.20 : null],
+      ["زخم 15 دقيقة صاعد", finite(m.momentum15m) ? m.momentum15m >= 0.15 : null],
+      ["السعر أعلى VWAP", finite(m.vwap) && typeof m.aboveVwap === "boolean" ? m.aboveVwap : null],
+      ["الحجم أعلى من المتوسط 1.5×", finite(m.volumeRatio) ? m.volumeRatio >= 1.5 : null],
+      ["اختراق / اقتراب من قمة اليوم", finite(m.priorHigh) ? (!!m.breakHod || !!m.nearHod) : null],
+      ["السبريد متاح ومقبول ≤ 0.50%", finite(m.spreadPct) ? m.spreadPct <= 0.50 : null]
+    ];
+    const bear = [
+      ["سرعة الحركة سالبة", finite(m.velocity1m) ? m.velocity1m < -0.10 : null],
+      ["التسارع يدعم الهبوط", finite(m.acceleration) ? m.acceleration < 0 : null],
+      ["زخم 5 دقائق هابط", finite(m.momentum5m) ? m.momentum5m <= -0.20 : null],
+      ["زخم 15 دقيقة هابط", finite(m.momentum15m) ? m.momentum15m <= -0.15 : null],
+      ["السعر أسفل VWAP", finite(m.vwap) && typeof m.aboveVwap === "boolean" ? !m.aboveVwap : null],
+      ["الحجم أعلى من المتوسط 1.5×", finite(m.volumeRatio) ? m.volumeRatio >= 1.5 : null],
+      ["كسر / اقتراب من قاع اليوم", finite(m.priorLow) ? (!!m.breakLod || !!m.nearLod) : null],
+      ["السبريد متاح ومقبول ≤ 0.50%", finite(m.spreadPct) ? m.spreadPct <= 0.50 : null]
+    ];
+
+    const count = (items) => items.filter((x) => x[1] === true).length;
+    const bullCount = count(bull), bearCount = count(bear);
+    const hasClearSide = !!m.breakHod || !!m.breakLod || bullCount !== bearCount || m.direction === "صاعد" || m.direction === "هابط";
+    if (!hasClearSide) return {
+      key: "unclear", title: "الزخم مختلط — انتظر اتجاهًا أوضح", tone: "neutral",
+      summary: "إشارات الصعود والهبوط متقاربة؛ لا يوجد اتجاه فني واضح حتى الآن.",
+      checks: [], passed: 0, known: 0, total: 8, priority: 0
+    };
+    const bullishSide = m.breakHod ? true : m.breakLod ? false :
+      bullCount === bearCount ? m.direction === "صاعد" : bullCount > bearCount;
+    const checks = (bullishSide ? bull : bear).map(([label, ok]) => ({ label, ok }));
+    const passed = checks.filter((x) => x.ok === true).length;
+    const known = checks.filter((x) => x.ok !== null).length;
+    const spreadOk = finite(m.spreadPct) && m.spreadPct >= 0 && m.spreadPct <= 0.50;
+    const volumeOk = finite(m.volumeRatio) && m.volumeRatio >= 1.5;
+    const momentumOk = bullishSide
+      ? finite(m.momentum5m) && m.momentum5m >= 0.20
+      : finite(m.momentum5m) && m.momentum5m <= -0.20;
+    const momentum15Ok = bullishSide
+      ? finite(m.momentum15m) && m.momentum15m >= 0.15
+      : finite(m.momentum15m) && m.momentum15m <= -0.15;
+    const speedOk = bullishSide
+      ? finite(m.velocity1m) && m.velocity1m > 0.10
+      : finite(m.velocity1m) && m.velocity1m < -0.10;
+    const vwapOk = finite(m.vwap) && (bullishSide ? m.aboveVwap === true : m.aboveVwap === false);
+    const breakout = bullishSide ? (finite(m.priorHigh) && !!m.breakHod) : (finite(m.priorLow) && !!m.breakLod);
+    const accelerationOk = bullishSide
+      ? finite(m.acceleration) && m.acceleration > 0
+      : finite(m.acceleration) && m.acceleration < 0;
+    const confirmed = breakout && momentumOk && momentum15Ok && speedOk && vwapOk && volumeOk && spreadOk && accelerationOk;
+
+    let key = "unclear", title = "لا يوجد إعداد واضح", tone = "neutral", priority = 0, summary = "المؤشرات متضاربة أو لم تجتمع بعد؛ تابع التحديثات بدل مطاردة الحركة.";
+    if (confirmed) {
+      key = bullishSide ? "bull-confirmed" : "bear-confirmed";
+      title = bullishSide ? "اختراق صاعد مكتمل الشروط" : "كسر هابط مكتمل الشروط";
+      tone = bullishSide ? "bull" : "bear"; priority = 4;
+      summary = bullishSide
+        ? "السرعة والزخم والفوليوم وVWAP والاختراق والسبريد متوافقة حاليًا. راقب إعادة الاختبار ومكان وقف الخسارة قبل أي قرار."
+        : "الضغط الهابط والزخم والحجم وكسر القاع وVWAP والسبريد متوافقة حاليًا. تجنب البيع المتأخر وراقب الارتداد ومخاطر التنفيذ.";
+    } else if (breakout) {
+      key = bullishSide ? "bull-breakout-watch" : "bear-breakdown-watch";
+      title = bullishSide ? "اختراق القمة يحتاج تأكيد" : "كسر القاع يحتاج تأكيد";
+      tone = "watch"; priority = 3;
+      const missing = checks.filter((x) => x.ok !== true).map((x) => x.label);
+      summary = missing.length ? "لم تكتمل الشروط: " + missing.join("، ") + "." : "الاختراق ظاهر، لكن يلزم ثبات السعر وتأكيد الإغلاق.";
+    } else if (bullishSide && bullCount >= 4 && speedOk && momentumOk) {
+      key = "bull-building"; title = "زخم صاعد يتكوّن"; tone = "bull"; priority = 2;
+      summary = m.nearHod ? "الزخم يتحسن والسهم يقترب من قمة اليوم؛ انتظر الاختراق وتأكيد الحجم." : "بعض مؤشرات الشراء متوافقة، لكن لا يوجد اختراق مؤكد حتى الآن.";
+    } else if (!bullishSide && bearCount >= 4 && speedOk && momentumOk) {
+      key = "bear-building"; title = "ضغط هبوطي يتكوّن"; tone = "bear"; priority = 2;
+      summary = m.nearLod ? "الضغط الهابط يتزايد والسهم يقترب من قاع اليوم؛ راقب الكسر وتأكيد الحجم." : "بعض مؤشرات البيع متوافقة، لكن لا يوجد كسر مؤكد حتى الآن.";
+    } else if (bullishSide && m.nearHod) {
+      key = "bull-near"; title = "اقتراب من اختراق القمة"; tone = "watch"; priority = 1;
+      summary = "السعر قريب من قمة اليوم، لكن يلزم زخم وحجم وثبات أفضل لتأكيد الحركة.";
+    } else if (!bullishSide && m.nearLod) {
+      key = "bear-near"; title = "اقتراب من كسر القاع"; tone = "watch"; priority = 1;
+      summary = "السعر قريب من قاع اليوم، لكن يلزم تأكيد ضغط البيع والحجم قبل اعتبار الكسر حقيقيًا.";
+    } else if (m.direction === "صاعد") {
+      key = "bull-lean"; title = "ميل صاعد دون إعداد مكتمل"; tone = "watch"; priority = 1;
+      summary = "الاتجاه يميل للصعود، لكن شروط الدخول الفنية لم تجتمع بعد.";
+    } else if (m.direction === "هابط") {
+      key = "bear-lean"; title = "ميل هابط دون إعداد مكتمل"; tone = "watch"; priority = 1;
+      summary = "الاتجاه يميل للهبوط، لكن شروط الكسر الفنية لم تجتمع بعد.";
+    }
+    return { key, title, tone, priority, summary, checks, passed, known, total: checks.length, side: bullishSide ? "صاعد" : "هابط" };
+  }
+
+  function renderTradeSetups() {
+    const host = el("mom_setup_cards");
+    const summary = el("mom_setup_summary");
+    if (!host) return;
+    host.textContent = "";
+    const items = momentumSymbols.map((sym) => {
+      const m = momentumMetrics[sym] || { sym, loading: true };
+      if (!m.setup) m.setup = deriveTradeSetup(m);
+      return { sym, m, setup: m.setup };
+    }).sort((a, b) => (b.setup.priority || 0) - (a.setup.priority || 0) ||
+      (b.setup.passed || 0) - (a.setup.passed || 0) ||
+      (Number(b.m.activityScore) || 0) - (Number(a.m.activityScore) || 0));
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "momentum-setup-empty";
+      empty.textContent = "أضف أسهمًا للرادار وانتظر وصول بيانات حديثة لعرض تحليل الإعدادات.";
+      host.appendChild(empty);
+      if (summary) summary.textContent = "بانتظار بيانات الرادار";
+      return;
+    }
+    const confirmedCount = items.filter((x) => x.setup.key === "bull-confirmed" || x.setup.key === "bear-confirmed").length;
+    const buildingCount = items.filter((x) => x.setup.key === "bull-building" || x.setup.key === "bear-building").length;
+    if (summary) summary.textContent = confirmedCount + " مكتمل · " + buildingCount + " قيد التكوّن · " + items.length + " سهم";
+
+    items.forEach(({ sym, m, setup }) => {
+      const card = document.createElement("article");
+      card.className = "momentum-setup-card setup-" + setup.tone;
+      const head = document.createElement("div"); head.className = "momentum-setup-card-head";
+      const symbol = document.createElement("strong"); symbol.className = "momentum-setup-symbol"; symbol.textContent = sym; symbol.dir = "ltr";
+      const badge = document.createElement("span"); badge.className = "momentum-setup-badge"; badge.textContent = setup.title;
+      head.append(symbol, badge); card.appendChild(head);
+      const stats = document.createElement("div"); stats.className = "momentum-setup-stats";
+      const coverage = document.createElement("span"); coverage.textContent = "تحقق " + setup.passed + " من " + setup.total + " شروط";
+      const activity = document.createElement("span"); activity.textContent = m.activityScore == null ? "النشاط —" : "النشاط " + m.activityScore + "/100";
+      stats.append(coverage, activity); card.appendChild(stats);
+      const explanation = document.createElement("p"); explanation.className = "momentum-setup-explanation"; explanation.textContent = setup.summary; card.appendChild(explanation);
+      if (setup.checks && setup.checks.length) {
+        const list = document.createElement("ul"); list.className = "momentum-setup-checks";
+        setup.checks.forEach((check) => {
+          const li = document.createElement("li");
+          const mark = document.createElement("span");
+          mark.className = check.ok === true ? "setup-check-ok" : check.ok === false ? "setup-check-no" : "setup-check-unknown";
+          mark.textContent = check.ok === true ? "✓" : check.ok === false ? "×" : "؟";
+          const label = document.createElement("span"); label.textContent = check.label;
+          li.append(mark, label); list.appendChild(li);
+        });
+        card.appendChild(list);
+        const unknownCount = setup.checks.filter((x) => x.ok === null).length;
+        if (unknownCount) {
+          const foot = document.createElement("div"); foot.className = "momentum-setup-foot";
+          foot.textContent = unknownCount + " شرط غير متاح بسبب نقص بيانات السعر أو السبريد.";
+          card.appendChild(foot);
+        }
+      }
+      host.appendChild(card);
+    });
+  }
+
+  function renderMomentum() {
+    const body = el("mom_rows");
+    const count = el("mom_count");
+    if (count) count.textContent = momentumSymbols.length + " / " + MOMENTUM_MAX;
+    if (!body) return;
+    body.textContent = "";
+    if (!momentumSymbols.length) {
+      const tr = document.createElement("tr");
+      tr.appendChild(cell("لسه مفيش أسهم. اكتب رمز واضغط إضافة للسكانر.", "momentum-empty"));
+      tr.firstChild.colSpan = 12;
+      body.appendChild(tr);
+      renderTradeSetups();
+      return;
+    }
+    momentumSymbols.forEach((sym) => {
+      const m = momentumMetrics[sym] || { sym, loading: true };
+      const tr = document.createElement("tr");
+      const trendClass = m.direction === "صاعد" ? "mom-green" : m.direction === "هابط" ? "mom-red" : "mom-muted";
+      tr.appendChild(cell(sym, "momentum-symbol", "ltr"));
+      tr.appendChild(cell(m.price ? "$" + fmt(m.price) : "—", "mom-price", "ltr"));
+      tr.appendChild(cell(signedPct(m.velocity1m), Number(m.velocity1m) > 0 ? "mom-green" : Number(m.velocity1m) < 0 ? "mom-red" : "mom-muted", "ltr"));
+      tr.appendChild(cell(signedPct(m.acceleration), Number(m.acceleration) > 0 ? "mom-green" : Number(m.acceleration) < 0 ? "mom-red" : "mom-muted", "ltr"));
+      tr.appendChild(cell(signedPct(m.momentum5m), Number(m.momentum5m) > 0 ? "mom-green" : Number(m.momentum5m) < 0 ? "mom-red" : "mom-muted", "ltr"));
+      tr.appendChild(cell(signedPct(m.momentum15m), Number(m.momentum15m) > 0 ? "mom-green" : Number(m.momentum15m) < 0 ? "mom-red" : "mom-muted", "ltr"));
+      tr.appendChild(cell(m.volumeRatio == null ? "—" : m.volumeRatio.toFixed(1) + "×", m.volumeRatio >= 3 ? "mom-green" : "", "ltr"));
+      tr.appendChild(cell(m.vwap ? (m.aboveVwap ? "فوق " : "تحت ") + "$" + fmt(m.vwap) : "—", m.aboveVwap ? "mom-green" : "mom-red", "ltr"));
+      const breakout = m.breakHod ? "اختراق HOD" : m.breakLod ? "كسر LOD" : m.nearHod ? "قرب HOD" : m.nearLod ? "قرب LOD" : m.error || "داخل النطاق";
+      tr.appendChild(cell(breakout, m.breakHod ? "mom-green" : m.breakLod ? "mom-red" : "mom-muted"));
+      tr.appendChild(cell(m.spreadPct == null ? "—" : m.spreadPct.toFixed(3) + "%", m.spreadPct != null && m.spreadPct >= 0.50 ? "mom-red" : "", "ltr"));
+      tr.appendChild(cell(m.activityScore == null ? (m.error || "بانتظار البيانات") : m.activityScore + "/100 · " + (m.stale ? "قديم" : m.direction), trendClass));
+      const action = document.createElement("td");
+      const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "mom-remove"; remove.textContent = "حذف";
+      remove.dataset.removeMomentum = sym; action.appendChild(remove); tr.appendChild(action);
+      if (m.stale) tr.classList.add("mom-row-stale");
+      body.appendChild(tr);
+    });
+    renderTradeSetups();
+  }
+  function syncMomentumControls() {
+    const map = {
+      mom_alert_velocity: "velocity", mom_alert_volume: "volume", mom_alert_breakout: "breakout",
+      mom_alert_vwap: "vwap", mom_alert_spread: "spread", mom_alert_setup: "setup"
+    };
+    Object.keys(map).forEach((id) => { const input = el(id); if (input) input.checked = !!momentumSettings[map[id]]; });
+    const velocity = el("mom_velocity_threshold"); if (velocity) velocity.value = momentumSettings.velocityThreshold;
+    const volume = el("mom_volume_threshold"); if (volume) volume.value = momentumSettings.volumeThreshold;
+    const spread = el("mom_spread_threshold"); if (spread) spread.value = momentumSettings.spreadThreshold;
+    const status = el("mom_alert_status");
+    if (status) {
+      const active = ["velocity", "volume", "breakout", "vwap", "spread", "setup"].filter((k) => momentumSettings[k]).length;
+      status.textContent = active ? "تم تفعيل " + active + " نوع من تنبيهات الزخم." : "التنبيهات الذكية متوقفة حتى تفعّل الشروط المطلوبة.";
+    }
+  }
+  function cooldownAllows(key, ms) {
+    const bag = readJson(MOMENTUM_COOLDOWN_KEY, {});
+    const now = Date.now();
+    if (Number(bag[key] || 0) + ms > now) return false;
+    bag[key] = now;
+    Object.keys(bag).forEach((k) => { if (now - Number(bag[k]) > 3 * 86400000) delete bag[k]; });
+    writeJson(MOMENTUM_COOLDOWN_KEY, bag);
+    return true;
+  }
+  function sendMomentumAlert(sym, type, message, cooldownMs, uniqueSuffix) {
+    const key = [sym, type, uniqueSuffix || ""].join(":");
+    if (!cooldownAllows(key, cooldownMs)) return;
+    beep([sym]);
+    const title = "OSTrading · " + sym;
+    if (window.Notification && Notification.permission === "granted") {
+      try { new Notification(title, { body: message, tag: "ost-momentum-" + key }); } catch (e) {}
+    }
+    const status = el("mom_alert_status");
+    if (status) status.textContent = sym + " — " + message;
+  }
+  function evaluateMomentumAlerts(m) {
+    if (!isMonitorLeader || !m || m.stale || m.error) return;
+    const day = m.dayKey || nyDateKey(Date.now());
+    const velocityLimit = Math.max(0.1, Number(momentumSettings.velocityThreshold) || 0.5);
+    const volumeLimit = Math.max(1.2, Number(momentumSettings.volumeThreshold) || 3);
+    const spreadLimit = Math.max(0.05, Number(momentumSettings.spreadThreshold) || 0.5);
+    if (momentumSettings.velocity && Number.isFinite(m.velocity1m) && Math.abs(m.velocity1m) >= velocityLimit) {
+      sendMomentumAlert(m.sym, "velocity", "سرعة " + signedPct(m.velocity1m) + " خلال دقيقة واحدة.", 10 * 60000, "");
+    }
+    if (momentumSettings.volume && Number.isFinite(m.volumeRatio) && m.volumeRatio >= volumeLimit && Math.abs(m.velocity1m || 0) >= 0.10) {
+      sendMomentumAlert(m.sym, "volume", "حجم الدقيقة " + m.volumeRatio.toFixed(1) + "× متوسط آخر 20 دقيقة.", 10 * 60000, "");
+    }
+    if (momentumSettings.breakout && m.breakHod) {
+      sendMomentumAlert(m.sym, "hod", "السهم يتداول أعلى قمة اليوم السابقة.", 8 * 3600000, day);
+    }
+    if (momentumSettings.breakout && m.breakLod) {
+      sendMomentumAlert(m.sym, "lod", "السهم يتداول أسفل قاع اليوم السابق.", 8 * 3600000, day);
+    }
+    if (momentumSettings.vwap && m.reclaimedVwap) {
+      sendMomentumAlert(m.sym, "vwap-up", "السهم استعاد VWAP من أسفل إلى أعلى.", 45 * 60000, "");
+    }
+    if (momentumSettings.vwap && m.lostVwap) {
+      sendMomentumAlert(m.sym, "vwap-down", "السهم فقد VWAP من أعلى إلى أسفل.", 45 * 60000, "");
+    }
+    if (momentumSettings.setup && m.setup && (m.setup.key === "bull-confirmed" || m.setup.key === "bear-confirmed")) {
+      const bullish = m.setup.key === "bull-confirmed";
+      sendMomentumAlert(m.sym, bullish ? "setup-bull" : "setup-bear",
+        bullish ? "اكتملت شروط الإعداد الصاعد: زخم وفوليوم واختراق وVWAP وسبريد مقبول." : "اكتملت شروط الإعداد الهابط: زخم وحجم وكسر وVWAP وسبريد مقبول.",
+        30 * 60000, day);
+    }
+  }
+  function updateMomentumQuotes(data) {
+    if (!data) return;
+    momentumSymbols.forEach((sym) => {
+      const q = data[sym];
+      if (!q) return;
+      momentumQuotes[sym] = q;
+      const m = momentumMetrics[sym];
+      if (m) {
+        const quoteTime = q.t ? Date.parse(q.t) : NaN;
+        const quoteFresh = Number.isFinite(quoteTime) && Date.now() - quoteTime <= 5 * 60000;
+        if (quoteFresh && Number(q.price) > 0) {
+          m.price = Number(q.price);
+          if (m.velocityReferenceClose > 0) m.velocity1m = pctChange(m.price, m.velocityReferenceClose);
+          if (m.previousMinuteMove !== null && m.previousMinuteMove !== undefined && m.velocity1m !== null) {
+            m.acceleration = m.velocity1m - m.previousMinuteMove;
+          }
+          if (m.momentum5ReferenceClose > 0) m.momentum5m = pctChange(m.price, m.momentum5ReferenceClose);
+          if (m.momentum15ReferenceClose > 0) m.momentum15m = pctChange(m.price, m.momentum15ReferenceClose);
+          m.breakHod = m.priorHigh !== null && m.priorHigh !== undefined && m.price > m.priorHigh;
+          m.breakLod = m.priorLow !== null && m.priorLow !== undefined && m.price < m.priorLow;
+          m.nearHod = m.priorHigh !== null && m.priorHigh !== undefined && !m.breakHod && m.price >= m.priorHigh * 0.998;
+          m.nearLod = m.priorLow !== null && m.priorLow !== undefined && !m.breakLod && m.price <= m.priorLow * 1.002;
+          m.aboveVwap = m.vwap !== null && m.price >= m.vwap;
+          m.direction = (m.momentum5m !== null && m.momentum5m > 0.15 && m.aboveVwap) ? "صاعد" :
+            (m.momentum5m !== null && m.momentum5m < -0.15 && !m.aboveVwap) ? "هابط" : "مختلط";
+        }
+        const bid = Number(q.bid), ask = Number(q.ask);
+        if (bid > 0 && ask >= bid) {
+          m.bid = bid; m.ask = ask; m.spread = ask - bid;
+          m.spreadPct = ((ask - bid) / ((ask + bid) / 2)) * 100;
+          if (momentumSettings.spread && m.spreadPct >= Math.max(0.05, Number(momentumSettings.spreadThreshold) || 0.5)) {
+            sendMomentumAlert(sym, "spread", "تحذير: السبريد اتسع إلى " + m.spreadPct.toFixed(3) + "%.", 10 * 60000, "");
+          }
+        }
+        m.activityScore = activityScoreFor(m);
+        m.setup = deriveTradeSetup(m);
+        evaluateMomentumAlerts(m);
+      }
+    });
+    renderMomentum();
+    if (momentumSymbols.length) persistMomentumSnapshot();
+  }
+  async function fetchMomentumBars(sym) {
+    const url = API + "/bars?symbol=" + encodeURIComponent(sym) + "&days=1&limit=500";
+    const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+    const payload = await response.json();
+    if (!response.ok || payload.error) throw new Error(payload.error || "تعذر جلب الشموع");
+    return payload.bars || [];
+  }
+  async function refreshMomentumBars(force) {
+    if (!isMonitorLeader || momentumBusy || !momentumSymbols.length) return;
+    if (!force && Date.now() < nextMomentumRefresh) return;
+    momentumBusy = true;
+    nextMomentumRefresh = Date.now() + MOMENTUM_REFRESH_MS;
+    const symbols = momentumSymbols.slice();
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(4, symbols.length) }, async () => {
+      while (cursor < symbols.length) {
+        const sym = symbols[cursor++];
+        try {
+          const bars = await fetchMomentumBars(sym);
+          const m = calculateMomentum(sym, bars, momentumQuotes[sym]);
+          momentumMetrics[sym] = m;
+          evaluateMomentumAlerts(m);
+        } catch (error) {
+          momentumMetrics[sym] = { sym, error: error.message || "تعذر جلب البيانات" };
+        }
+      }
+    });
+    await Promise.all(workers);
+    momentumBusy = false;
+    renderMomentum();
+    persistMomentumSnapshot();
+    const status = el("mom_status");
+    if (status) status.textContent = "آخر تحديث فني " + new Date().toLocaleTimeString("ar-EG") + " · كل دقيقة تقريبًا";
+  }
+  function addMomentumSymbol() {
+    const input = el("mom_symbol");
+    if (!input) return;
+    const sym = validSymbol(input.value);
+    const status = el("mom_status");
+    if (!sym) { if (status) status.textContent = "اكتب رمزًا صحيحًا بالإنجليزية، مثل NVDA."; input.focus(); return; }
+    if (momentumSymbols.includes(sym)) { if (status) status.textContent = sym + " موجود بالفعل في الرادار."; input.select(); return; }
+    if (momentumSymbols.length >= MOMENTUM_MAX) { if (status) status.textContent = "وصلت للحد الأقصى: " + MOMENTUM_MAX + " سهم."; return; }
+    momentumSymbols.push(sym);
+    saveMomentumSymbols();
+    renderMomentum();
+    input.value = ""; input.focus();
+    if (status) status.textContent = "تمت إضافة " + sym + " — جاري التحليل.";
+    nextMomentumRefresh = 0;
+    if (isMonitorLeader) refreshMomentumBars(true);
+  }
+  function bindMomentumUI() {
+    const form = el("mom_add_form");
+    if (form) form.addEventListener("submit", (event) => { event.preventDefault(); addMomentumSymbol(); });
+    const refresh = el("mom_refresh");
+    if (refresh) refresh.addEventListener("click", () => { nextMomentumRefresh = 0; if (isMonitorLeader) refreshMomentumBars(true); else { const s = el("mom_status"); if (s) s.textContent = "التحديث سيبدأ من التبويب المسؤول عن المراقبة."; } });
+    const body = el("mom_rows");
+    if (body) body.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-remove-momentum]");
+      if (!button) return;
+      const sym = button.dataset.removeMomentum;
+      momentumSymbols = momentumSymbols.filter((item) => item !== sym);
+      delete momentumMetrics[sym]; delete momentumQuotes[sym];
+      saveMomentumSymbols(); renderMomentum(); persistMomentumSnapshot();
+    });
+    const controls = ["mom_alert_velocity", "mom_alert_volume", "mom_alert_breakout", "mom_alert_vwap", "mom_alert_spread", "mom_alert_setup",
+      "mom_velocity_threshold", "mom_volume_threshold", "mom_spread_threshold"];
+    controls.forEach((id) => {
+      const input = el(id); if (!input) return;
+      input.addEventListener("change", () => {
+        momentumSettings.velocity = !!el("mom_alert_velocity")?.checked;
+        momentumSettings.volume = !!el("mom_alert_volume")?.checked;
+        momentumSettings.breakout = !!el("mom_alert_breakout")?.checked;
+        momentumSettings.vwap = !!el("mom_alert_vwap")?.checked;
+        momentumSettings.spread = !!el("mom_alert_spread")?.checked;
+        momentumSettings.setup = !!el("mom_alert_setup")?.checked;
+        momentumSettings.velocityThreshold = Math.max(0.1, Number(el("mom_velocity_threshold")?.value) || 0.5);
+        momentumSettings.volumeThreshold = Math.max(1.2, Number(el("mom_volume_threshold")?.value) || 3);
+        momentumSettings.spreadThreshold = Math.max(0.05, Number(el("mom_spread_threshold")?.value) || 0.5);
+        saveMomentumSettings(); syncMomentumControls();
+        if (window.Notification && Notification.permission === "default" &&
+          (momentumSettings.velocity || momentumSettings.volume || momentumSettings.breakout || momentumSettings.vwap || momentumSettings.spread || momentumSettings.setup)) {
+          Notification.requestPermission().catch(() => {});
+        }
+      });
+    });
+  }
 
   // IBKR مش بيتعرف من الوركر، فالعلامة دي يدوية ومحفوظة لكل سهم
   let restricted = {};
@@ -169,24 +773,21 @@
         if (audio.state === "suspended") audio.resume();
       }
     } catch (e) {}
-
-    // فك حظر تشغيل ملف التنبيه داخل الصفحة الحالية بعد ضغطة المستخدم.
+    // فك حظر ملف الصوت اختياريًا بتشغيل صامت قصير بعد تفاعل المستخدم.
     try {
       if (player && player.paused) {
         const oldMuted = player.muted;
         const oldVolume = player.volume;
         player.muted = true;
-        const playAttempt = player.play();
-        if (playAttempt && typeof playAttempt.then === "function") {
-          playAttempt.then(() => {
-            player.pause();
-            player.currentTime = 0;
-            player.muted = oldMuted;
-            player.volume = oldVolume;
-          }).catch(() => {
-            player.muted = oldMuted;
-            player.volume = oldVolume;
-          });
+        const attempt = player.play();
+        if (attempt && typeof attempt.then === "function") {
+          attempt.then(() => {
+            player.pause(); player.currentTime = 0;
+            player.muted = oldMuted; player.volume = oldVolume;
+          }).catch(() => { player.muted = oldMuted; player.volume = oldVolume; });
+        } else {
+          player.pause(); player.currentTime = 0;
+          player.muted = oldMuted; player.volume = oldVolume;
         }
       }
     } catch (e) {}
@@ -215,32 +816,31 @@
     tts.speak(u);
   }
 
+  function playToneAlert(syms = []) {
+    if (audio) {
+      TONES.forEach((f, i) => {
+        const o = audio.createOscillator(), g = audio.createGain();
+        const t = audio.currentTime + i * GAP;
+        o.type = WAVE; o.frequency.value = f; g.gain.value = VOLUME;
+        o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + LENGTH);
+      });
+    }
+    if (syms.length) setTimeout(() => speak(syms), (TONES.length * GAP + 0.05) * 1000);
+  }
+
   function beep(syms = []) {
-    if (player) {
-      if (!player.paused) return; // الصوت لسه شغال
+    if (player && !player.error) {
+      if (!player.paused) return;
       player.volume = VOLUME;
       player.currentTime = 0;
       player.onended = () => syms.length && speak(syms);
-      player.play().catch(() => {});
+      const attempt = player.play();
+      if (attempt && typeof attempt.catch === "function") {
+        attempt.catch(() => playToneAlert(syms));
+      }
       return;
     }
-    if (audio) {
-      TONES.forEach((f, i) => {
-        const o = audio.createOscillator(),
-          g = audio.createGain(),
-          t = audio.currentTime + i * GAP;
-        o.type = WAVE;
-        o.frequency.value = f;
-        g.gain.value = VOLUME;
-        o.connect(g);
-        g.connect(audio.destination);
-        o.start(t);
-        o.stop(t + LENGTH);
-      });
-    }
-    // النطق يبدأ بعد ما النغمة تخلص
-    if (syms.length)
-      setTimeout(() => speak(syms), (TONES.length * GAP + 0.05) * 1000);
+    playToneAlert(syms);
   }
 
   function near(a) {
@@ -323,10 +923,11 @@
   async function check() {
     if (!isMonitorLeader) return;
     const waiting = alerts.filter((a) => !a.hit);
-    if (busy || !alerts.length) return;
+    if (busy || (!alerts.length && !momentumSymbols.length)) return;
     busy = true;
     try {
-      const list = [...new Set(alerts.map((a) => a.sym))];
+      const alertSymbols = alerts.map((a) => a.sym);
+      const list = [...new Set(alertSymbols.concat(momentumSymbols))];
       const symbols = list.join(",");
       const r = await fetch(
         API + "/quotes?symbols=" + encodeURIComponent(symbols),
@@ -338,12 +939,13 @@
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
       waiting.forEach((a) => evaluate(a, j.data && j.data[a.sym]));
-      // السبريد بيتحدّث بعد التنبيه عشان مايأخرش الصوت
-      await Promise.all(list.map((sym) => loadBook(sym, j.data && j.data[sym])));
+      updateMomentumQuotes(j.data || {});
+      // السبريد الإضافي يظل للأسهم التي عليها تنبيه سعر فقط لتقليل الطلبات.
+      await Promise.all([...new Set(alertSymbols)].map((sym) => loadBook(sym, j.data && j.data[sym])));
       const statusEl = el("al_status");
       if (statusEl) statusEl.textContent =
         "بيراقب، آخر فحص " + new Date().toLocaleTimeString("en-GB");
-      save();
+      if (alerts.length) save();
     } catch (e) {
       // منعرضش سبريد قديم لو المراقبة وقفت
       Object.keys(books).forEach((k) => delete books[k]);
@@ -488,7 +1090,8 @@
       unlock();
       const sym = el("al_sym").value.trim().toUpperCase();
       if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(sym)) {
-        el("al_status").textContent = "اكتب رمز السهم بالإنجليزي، مثلاً F";
+        const statusEl = el("al_status");
+        if (statusEl) statusEl.textContent = "اكتب رمز السهم بالإنجليزي، مثلاً F";
         return;
       }
       const x = Number(el("al_p1").value);
@@ -572,7 +1175,6 @@
   }
 
   document.addEventListener("click", unlock, { once: true });
-
   const newsAudioBtn = el("al_sound_unlock");
   if (newsAudioBtn) {
     newsAudioBtn.addEventListener("click", () => {
@@ -580,10 +1182,8 @@
       newsAudioBtn.classList.add("is-ready");
       newsAudioBtn.textContent = "✓ صوت التنبيهات جاهز";
       const state = el("news_alert_text");
-      if (state) state.textContent = "تم تفعيل الصوت لهذه الصفحة. اتركها مفتوحة لتسمع التنبيهات.";
-      if (window.Notification && Notification.permission === "default") {
-        Notification.requestPermission().catch(() => {});
-      }
+      if (state) state.textContent = "تم تفعيل الصوت. ستسمع تنبيهات الأسعار والزخم ما دامت الصفحة مفتوحة.";
+      if (window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
     });
   }
 
@@ -601,12 +1201,15 @@
   );
   timer.onmessage = () => {
     if (acquireMonitorLock()) {
-      // اقرأ آخر نسخة محفوظة؛ ممكن تكون اتعدلت من التبويب الآخر.
       alerts = readAlerts();
       render();
       check();
+      refreshMomentumBars(false);
+      loadLookup();
+    } else {
+      updateNewsMonitorStatus();
+      loadMomentumSnapshot();
     }
-    loadLookup();
   };
 
   // ============== عدّاد جلسات السوق الأمريكي ==============
@@ -727,8 +1330,14 @@
   updateMarketClock();
   setInterval(updateMarketClock, 1000);
 
+  bindMomentumUI();
+  syncMomentumControls();
+  renderMomentum();
+  loadMomentumSnapshot();
   render();
-  if (acquireMonitorLock()) check();
+  acquireMonitorLock();
+  check();
+  refreshMomentumBars(true);
 })();
 
 
