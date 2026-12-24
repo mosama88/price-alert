@@ -43,6 +43,72 @@
   try {
     alerts = JSON.parse(localStorage.getItem("alerts")) || [];
   } catch (e) {}
+
+  // نفس قائمة التنبيهات تُستخدم في index وnews، مع قائد واحد للمراقبة
+  // حتى لا يتكرر طلب الأسعار أو صوت التنبيه عند فتح الصفحتين في تبويبين.
+  const MONITOR_LOCK_KEY = "ost_alert_monitor_lock_v1";
+  const TAB_ID = (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : String(Date.now()) + "-" + Math.random().toString(36).slice(2);
+  const LOCK_TTL_MS = 20000;
+  let isMonitorLeader = false;
+
+  function readAlerts() {
+    try {
+      const stored = JSON.parse(localStorage.getItem("alerts"));
+      return Array.isArray(stored) ? stored : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function updateNewsAlertStatus() {
+    const state = el("news_alert_text");
+    if (!state) return;
+    state.textContent = isMonitorLeader
+      ? "مراقبة تنبيهات الأسعار نشطة في هذه الصفحة."
+      : "مراقبة التنبيهات تعمل في تبويب آخر؛ لن يتكرر التنبيه مرتين.";
+  }
+
+  function acquireMonitorLock() {
+    const now = Date.now();
+    let current = null;
+    try { current = JSON.parse(localStorage.getItem(MONITOR_LOCK_KEY) || "null"); } catch (e) {}
+
+    if (!current || !current.owner || Number(current.expires) <= now || current.owner === TAB_ID) {
+      try {
+        localStorage.setItem(MONITOR_LOCK_KEY, JSON.stringify({ owner: TAB_ID, expires: now + LOCK_TTL_MS }));
+        const verify = JSON.parse(localStorage.getItem(MONITOR_LOCK_KEY) || "null");
+        isMonitorLeader = !!verify && verify.owner === TAB_ID;
+      } catch (e) {
+        // عند تعطيل localStorage لا نوقف التنبيهات في الصفحة الحالية.
+        isMonitorLeader = true;
+      }
+    } else {
+      isMonitorLeader = false;
+    }
+    updateNewsAlertStatus();
+    return isMonitorLeader;
+  }
+
+  function releaseMonitorLock() {
+    if (!isMonitorLeader) return;
+    try {
+      const current = JSON.parse(localStorage.getItem(MONITOR_LOCK_KEY) || "null");
+      if (current && current.owner === TAB_ID) localStorage.removeItem(MONITOR_LOCK_KEY);
+    } catch (e) {}
+    isMonitorLeader = false;
+  }
+
+  window.addEventListener("pagehide", releaseMonitorLock);
+  window.addEventListener("storage", (event) => {
+    if (event.key === "alerts") {
+      alerts = readAlerts();
+      render();
+    }
+    if (event.key === MONITOR_LOCK_KEY) updateNewsAlertStatus();
+  });
+
   const save = () => {
     try {
       localStorage.setItem("alerts", JSON.stringify(alerts));
@@ -96,8 +162,34 @@
   }
 
   function unlock() {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    if (audio.state === "suspended") audio.resume();
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        audio = audio || new AudioContextClass();
+        if (audio.state === "suspended") audio.resume();
+      }
+    } catch (e) {}
+
+    // فك حظر تشغيل ملف التنبيه داخل الصفحة الحالية بعد ضغطة المستخدم.
+    try {
+      if (player && player.paused) {
+        const oldMuted = player.muted;
+        const oldVolume = player.volume;
+        player.muted = true;
+        const playAttempt = player.play();
+        if (playAttempt && typeof playAttempt.then === "function") {
+          playAttempt.then(() => {
+            player.pause();
+            player.currentTime = 0;
+            player.muted = oldMuted;
+            player.volume = oldVolume;
+          }).catch(() => {
+            player.muted = oldMuted;
+            player.volume = oldVolume;
+          });
+        }
+      }
+    } catch (e) {}
   }
 
   // ====== إعدادات الصوت (غيّر هنا) ======
@@ -229,6 +321,7 @@
   }
 
   async function check() {
+    if (!isMonitorLeader) return;
     const waiting = alerts.filter((a) => !a.hit);
     if (busy || !alerts.length) return;
     busy = true;
@@ -247,13 +340,15 @@
       waiting.forEach((a) => evaluate(a, j.data && j.data[a.sym]));
       // السبريد بيتحدّث بعد التنبيه عشان مايأخرش الصوت
       await Promise.all(list.map((sym) => loadBook(sym, j.data && j.data[sym])));
-      el("al_status").textContent =
+      const statusEl = el("al_status");
+      if (statusEl) statusEl.textContent =
         "بيراقب، آخر فحص " + new Date().toLocaleTimeString("en-GB");
       save();
     } catch (e) {
       // منعرضش سبريد قديم لو المراقبة وقفت
       Object.keys(books).forEach((k) => delete books[k]);
-      el("al_status").textContent =
+      const statusEl = el("al_status");
+      if (statusEl) statusEl.textContent =
         "⚠️ المراقبة واقفة، مش قادر أوصل للوركر: " + e.message;
     }
     busy = false;
@@ -478,19 +573,39 @@
 
   document.addEventListener("click", unlock, { once: true });
 
+  const newsAudioBtn = el("al_sound_unlock");
+  if (newsAudioBtn) {
+    newsAudioBtn.addEventListener("click", () => {
+      unlock();
+      newsAudioBtn.classList.add("is-ready");
+      newsAudioBtn.textContent = "✓ صوت التنبيهات جاهز";
+      const state = el("news_alert_text");
+      if (state) state.textContent = "تم تفعيل الصوت لهذه الصفحة. اتركها مفتوحة لتسمع التنبيهات.";
+      if (window.Notification && Notification.permission === "default") {
+        Notification.requestPermission().catch(() => {});
+      }
+    });
+  }
+
   setInterval(() => {
     const ringing = alerts.filter((a) => a.hit && !a.silent);
-    if (ringing.length) beep(ringing.map((a) => a.sym));
-    blink = !blink;
-    document.title =
-      ringing.length && blink ? "🟢 " + ringing[0].sym + " وصل!" : baseTitle;
+    if (isMonitorLeader && ringing.length) beep(ringing.map((a) => a.sym));
+    if (isMonitorLeader) {
+      blink = !blink;
+      document.title = ringing.length && blink ? "🟢 " + ringing[0].sym + " وصل!" : baseTitle;
+    }
   }, 1500);
 
   const timer = new Worker(
     URL.createObjectURL(new Blob(["setInterval(()=>postMessage(0),5000)"])),
   );
   timer.onmessage = () => {
-    check();
+    if (acquireMonitorLock()) {
+      // اقرأ آخر نسخة محفوظة؛ ممكن تكون اتعدلت من التبويب الآخر.
+      alerts = readAlerts();
+      render();
+      check();
+    }
     loadLookup();
   };
 
@@ -613,7 +728,7 @@
   setInterval(updateMarketClock, 1000);
 
   render();
-  check();
+  if (acquireMonitorLock()) check();
 })();
 
 
