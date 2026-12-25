@@ -85,15 +85,7 @@
             <div hidden aria-hidden="true"><span id="al_status">جاهز</span><div id="al_list"></div></div>
 
             <form id="nw_f" class="nw-form news-form" autocomplete="off">
-                <div style="display: none;">
-                    <div class="field news-key-field">
-                        <label for="nw_key">مفتاح Finnhub</label>
-                        <input id="nw_key" type="password" autocomplete="off" placeholder="أدخل API key"
-                            spellcheck="false">
-                        <small>يُحفظ في متصفحك فقط.</small>
-                    </div>
-                </div>
-
+                <div class="news-key-note">مفتاح Finnhub محفوظ داخل Cloudflare Worker؛ لا تضع مفاتيح API في المتصفح.</div>
 
                 <div class="field news-symbol-field">
                     <label for="nw_sym_input">أضف سهم لقائمة المتابعة <span>حتى 15 رمز</span></label>
@@ -141,9 +133,7 @@
             <div class="news-footnote">
                 <span class="news-footnote-icon">i</span>
                 <span>
-                    التقييم تقديري لطبيعة الحدث وليس توقعًا لحركة السعر أو توصية استثمارية.
-                    <a href="https://finnhub.io/register" target="_blank" rel="noopener noreferrer">الحصول على مفتاح
-                        Finnhub</a>.
+                    التقييم تقديري لطبيعة الحدث وليس توقعًا لحركة السعر أو توصية استثمارية. يتم جلب الأخبار بأمان عبر Cloudflare Worker.
                 </span>
             </div>
 
@@ -170,9 +160,22 @@
             <div id="nw_list" class="news-list" aria-live="polite"></div>
         </section>
 
+        <section class="news-filings panel" aria-labelledby="sec-filings-title">
+            <div class="news-filings-head">
+                <div>
+                    <div class="news-eyebrow">OFFICIAL SEC FILINGS</div>
+                    <h2 id="sec-filings-title">إفصاحات الشركات الرسمية</h2>
+                    <p>نشرات الطرح S-1/S-3/424B، الإفصاحات الجوهرية 8-K، والتقارير الدورية من SEC EDGAR.</p>
+                </div>
+                <button type="button" id="sec_load_btn" class="news-filings-button">جلب إفصاحات SEC</button>
+            </div>
+            <div id="sec_msg" class="news-filings-status" aria-live="polite">أضف الأسهم لقائمة المتابعة، ثم اضغط لجلب الإفصاحات الرسمية.</div>
+            <div id="sec_list" class="news-filings-list"></div>
+        </section>
+
         <footer class="news-footer">
             <span>OSTrading</span>
-            <span>بيانات الأخبار من Finnhub · الترجمة آلية · التقييم ليس توصية استثمارية</span>
+            <span>أخبار Finnhub وإفصاحات SEC EDGAR الرسمية · الترجمة آلية · التقييم ليس توصية استثمارية</span>
         </footer>
     </main>
 

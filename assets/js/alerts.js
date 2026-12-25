@@ -58,6 +58,7 @@
   const MOMENTUM_SETTINGS_KEY = "ost_momentum_settings_v1";
   const MOMENTUM_COOLDOWN_KEY = "ost_momentum_cooldowns_v1";
   const MOMENTUM_SNAPSHOT_KEY = "ost_momentum_snapshot_v1";
+  const MOMENTUM_BAR_CACHE_PREFIX = "ost_intraday_bars_v1_";
   const TAB_ID = (window.crypto && crypto.randomUUID)
     ? crypto.randomUUID()
     : String(Date.now()) + "-" + Math.random().toString(36).slice(2);
@@ -215,6 +216,58 @@
     return Number.isFinite(current) && Number.isFinite(previous) && previous > 0
       ? (current / previous - 1) * 100 : null;
   }
+  // Alpaca Basic may expose only a rolling historical window. Persist bars observed
+  // by this browser during the session so we never mistake the last 15 minutes
+  // for a complete trading day. Keep only the current NY session day to protect
+  // the browser's small localStorage quota.
+  let lastMomentumCachePrune = "";
+  function pruneOldMomentumBarCache() {
+    const todayKey = nyDateKey(Date.now());
+    if (lastMomentumCachePrune === todayKey) return;
+    lastMomentumCachePrune = todayKey;
+    const keepPrefix = MOMENTUM_BAR_CACHE_PREFIX + todayKey + "_";
+    try {
+      const remove = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(MOMENTUM_BAR_CACHE_PREFIX) && !key.startsWith(keepPrefix)) remove.push(key);
+      }
+      remove.forEach((key) => localStorage.removeItem(key));
+    } catch (e) {}
+  }
+  function mergeAndCacheMomentumBars(sym, freshBars) {
+    pruneOldMomentumBarCache();
+    const key = MOMENTUM_BAR_CACHE_PREFIX + nyDateKey(Date.now()) + "_" + sym;
+    const cached = readJson(key, []);
+    const byTime = new Map();
+    (Array.isArray(cached) ? cached : []).forEach((bar) => {
+      const t = bar && bar.t ? Date.parse(bar.t) : NaN;
+      if (Number.isFinite(t)) byTime.set(t, bar);
+    });
+    (Array.isArray(freshBars) ? freshBars : []).forEach((bar) => {
+      const t = bar && bar.t ? Date.parse(bar.t) : NaN;
+      if (Number.isFinite(t)) byTime.set(t, bar);
+    });
+    const merged = Array.from(byTime.entries()).sort((a, b) => a[0] - b[0]).map((x) => x[1]).slice(-700);
+    writeJson(key, merged);
+    return merged;
+  }
+  function momentumDataConfidence(quote, barMeta, ageMin, sessionCoverageFull, barsCount) {
+    const q = quote && quote.dataQuality ? quote.dataQuality : {};
+    let score = 0;
+    if (quote && Number(quote.price) > 0) score += 15;
+    const tradeAge = q.tradeAgeSec == null ? NaN : Number(q.tradeAgeSec);
+    if (Number.isFinite(tradeAge)) score += tradeAge <= 60 ? 25 : tradeAge <= 180 ? 15 : tradeAge <= 600 ? 5 : 0;
+    const quoteAge = q.quoteAgeSec == null ? NaN : Number(q.quoteAgeSec);
+    if (Number.isFinite(quoteAge)) score += quoteAge <= 60 ? 12 : quoteAge <= 180 ? 6 : 0;
+    if (q.validBook) score += 8;
+    if (q.hasDayBar || (quote && Number(quote.dayHigh) > 0 && Number(quote.dayLow) > 0)) score += 5;
+    if (Number.isFinite(ageMin)) score += ageMin <= 2 ? 15 : ageMin <= 5 ? 8 : 0;
+    if (barsCount >= 20) score += sessionCoverageFull ? 10 : 3;
+    const ceiling = Number(q.maxConfidence) || 75;
+    return Math.max(0, Math.min(ceiling, Math.round(score)));
+  }
+
   function activityScoreFor(m) {
     const speedPts = Math.min(15, Math.abs(m.velocity1m || 0) / 0.50 * 15);
     const accelerationPts = Math.min(10, Math.abs(m.acceleration || 0) / 0.25 * 10);
@@ -228,7 +281,7 @@
     return Math.max(0, Math.min(100, Math.round(speedPts + accelerationPts + momentum5Pts + momentum15Pts + volumePts + breakoutPts + vwapPts + spreadPts)));
   }
 
-  function calculateMomentum(sym, bars, quote) {
+  function calculateMomentum(sym, bars, quote, barMeta) {
     const validBars = (Array.isArray(bars) ? bars : []).filter((b) =>
       b && Number.isFinite(Number(b.c)) && Number(b.c) > 0 && Number.isFinite(Date.parse(b.t))
     ).sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
@@ -243,7 +296,8 @@
     const prev2 = today[today.length - 3];
     const prev3 = today[today.length - 4];
     const quoteTime = quote && quote.t ? Date.parse(quote.t) : NaN;
-    const quoteFresh = Number.isFinite(quoteTime) && Date.now() - quoteTime <= 5 * 60000;
+    const quoteFresh = Number.isFinite(quoteTime) && Date.now() - quoteTime <= 120000 &&
+      (!quote.dataQuality || quote.dataQuality.freshness === "fresh");
     const quotePrice = quoteFresh && Number(quote.price) > 0 ? Number(quote.price) : null;
     const price = quotePrice || Number(last.c);
     const velocity1m = pctChange(price, Number(prev.c));
@@ -254,17 +308,29 @@
     const momentum5m = today.length >= 6 ? pctChange(price, Number(today[today.length - 6].c)) : null;
     const momentum15m = today.length >= 16 ? pctChange(price, Number(today[today.length - 16].c)) : null;
 
-    const prior20 = today.slice(Math.max(0, today.length - 21), today.length - 1)
-      .map((b) => Number(b.v) || 0);
+    // Use the latest completed 1-minute bar for volume comparisons. The newest
+    // Alpaca bar may still be forming, so do not compare a partial minute to 20 full bars.
+    const lastBarAgeMs = Date.now() - Date.parse(last.t);
+    const volumeBarIndex = lastBarAgeMs >= 60000 ? today.length - 1 : today.length - 2;
+    const volumeBar = volumeBarIndex >= 0 ? today[volumeBarIndex] : null;
+    const prior20 = volumeBarIndex >= 20
+      ? today.slice(volumeBarIndex - 20, volumeBarIndex).map((b) => Number(b.v) || 0)
+      : [];
     const avgVol20 = prior20.length === 20 ? prior20.reduce((a, b) => a + b, 0) / 20 : null;
-    const currentVol = Number(last.v) || 0;
-    const volumeRatio = avgVol20 > 0 ? currentVol / avgVol20 : null;
+    const currentVol = volumeBar ? Number(volumeBar.v) || 0 : null;
+    const volumeRatio = avgVol20 > 0 && currentVol !== null ? currentVol / avgVol20 : null;
 
     const regularBars = today.filter((b) => {
       const minute = nyMinuteOfDay(Date.parse(b.t));
       return minute >= 570 && minute < 960;
     });
-    const vwapBars = regularBars.length ? regularBars : today;
+    const firstRegularMinute = regularBars.length ? nyMinuteOfDay(Date.parse(regularBars[0].t)) : null;
+    // Complete-session VWAP/HOD/LOD is only valid when tracking included the open.
+    const sessionCoverageFull = firstRegularMinute !== null && firstRegularMinute <= 571;
+    const vwapBars = regularBars;
+    const latestIsRegularBar = regularBars.length && Date.parse(regularBars[regularBars.length - 1].t) === latestTime;
+    const priorRegularBars = latestIsRegularBar ? regularBars.slice(0, -1) : regularBars;
+    const isRegularSession = nyMinuteOfDay(latestTime) >= 570 && nyMinuteOfDay(latestTime) < 960;
     const vwapCalc = (arr) => {
       let pv = 0, vol = 0;
       arr.forEach((b) => {
@@ -278,17 +344,16 @@
     const latestIsVwapBar = vwapBars.length && Date.parse(vwapBars[vwapBars.length - 1].t) === latestTime;
     const priorVwap = vwapCalc(latestIsVwapBar ? vwapBars.slice(0, -1) : vwapBars);
     const previousClose = Number(prev.c);
-    const aboveVwap = vwap !== null && price >= vwap;
+    const aboveVwap = vwap !== null ? price >= vwap : null;
     const reclaimedVwap = vwap !== null && priorVwap !== null && previousClose < priorVwap && price >= vwap;
     const lostVwap = vwap !== null && priorVwap !== null && previousClose > priorVwap && price <= vwap;
 
-    const previousToday = today.slice(0, -1);
-    const priorHigh = previousToday.length ? Math.max.apply(null, previousToday.map((b) => Number(b.h || b.c))) : null;
-    const priorLow = previousToday.length ? Math.min.apply(null, previousToday.map((b) => Number(b.l || b.c))) : null;
-    const breakHod = priorHigh !== null && price > priorHigh;
-    const breakLod = priorLow !== null && price < priorLow;
-    const nearHod = priorHigh !== null && !breakHod && price >= priorHigh * 0.998;
-    const nearLod = priorLow !== null && !breakLod && price <= priorLow * 1.002;
+    const priorHigh = sessionCoverageFull && priorRegularBars.length ? Math.max.apply(null, priorRegularBars.map((b) => Number(b.h || b.c))) : null;
+    const priorLow = sessionCoverageFull && priorRegularBars.length ? Math.min.apply(null, priorRegularBars.map((b) => Number(b.l || b.c))) : null;
+    const breakHod = isRegularSession && priorHigh !== null && price > priorHigh;
+    const breakLod = isRegularSession && priorLow !== null && price < priorLow;
+    const nearHod = isRegularSession && priorHigh !== null && !breakHod && price >= priorHigh * 0.998;
+    const nearLod = isRegularSession && priorLow !== null && !breakLod && price <= priorLow * 1.002;
 
     const bid = quote && Number(quote.bid) > 0 ? Number(quote.bid) : null;
     const ask = quote && Number(quote.ask) >= (bid || 0) && Number(quote.ask) > 0 ? Number(quote.ask) : null;
@@ -305,10 +370,19 @@
       currentVol, volumeRatio, vwap, aboveVwap, reclaimedVwap, lostVwap,
       breakHod, breakLod, nearHod, nearLod, priorHigh, priorLow,
       bid, ask, spread, spreadPct, direction: "مختلط", ageMin,
+      dayHigh: quote && Number(quote.dayHigh) > 0 ? Number(quote.dayHigh) : null,
+      dayLow: quote && Number(quote.dayLow) > 0 ? Number(quote.dayLow) : null,
+      dayVolume: quote && Number(quote.dayVolume) >= 0 ? Number(quote.dayVolume) : null,
+      sessionCoverageFull, vwapCoverageFull: sessionCoverageFull, barsObserved: today.length,
+      source: (quote && quote.source) || (barMeta && barMeta.source) || "Alpaca",
+      feed: (quote && quote.feed) || (barMeta && barMeta.feed) || "iex",
+      coverageLabel: (quote && quote.dataQuality && quote.dataQuality.coverageLabel) || (barMeta && barMeta.coverageLabel) || "IEX فقط — تغطية جزئية",
+      dataConfidence: momentumDataConfidence(quote, barMeta, ageMin, sessionCoverageFull, today.length),
+      dataQuality: quote && quote.dataQuality ? quote.dataQuality : {}, barMeta: barMeta || {},
       barTime: last.t, stale: ageMin > 4, dayKey: key
     };
     momentum.direction = (momentum5m !== null && momentum5m > 0.15 && aboveVwap) ? "صاعد" :
-      (momentum5m !== null && momentum5m < -0.15 && !aboveVwap) ? "هابط" : "مختلط";
+      (momentum5m !== null && momentum5m < -0.15 && aboveVwap === false) ? "هابط" : "مختلط";
     momentum.activityScore = activityScoreFor(momentum);
     momentum.setup = deriveTradeSetup(momentum);
     return momentum;
@@ -344,9 +418,9 @@
       ["التسارع يدعم الصعود", finite(m.acceleration) ? m.acceleration > 0 : null],
       ["زخم 5 دقائق صاعد", finite(m.momentum5m) ? m.momentum5m >= 0.20 : null],
       ["زخم 15 دقيقة صاعد", finite(m.momentum15m) ? m.momentum15m >= 0.15 : null],
-      ["السعر أعلى VWAP", finite(m.vwap) && typeof m.aboveVwap === "boolean" ? m.aboveVwap : null],
+      ["السعر أعلى VWAP", m.vwapCoverageFull && finite(m.vwap) && typeof m.aboveVwap === "boolean" ? m.aboveVwap : null],
       ["الحجم أعلى من المتوسط 1.5×", finite(m.volumeRatio) ? m.volumeRatio >= 1.5 : null],
-      ["اختراق / اقتراب من قمة اليوم", finite(m.priorHigh) ? (!!m.breakHod || !!m.nearHod) : null],
+      ["اختراق / اقتراب من قمة اليوم", m.sessionCoverageFull && finite(m.priorHigh) ? (!!m.breakHod || !!m.nearHod) : null],
       ["السبريد متاح ومقبول ≤ 0.50%", finite(m.spreadPct) ? m.spreadPct <= 0.50 : null]
     ];
     const bear = [
@@ -354,9 +428,9 @@
       ["التسارع يدعم الهبوط", finite(m.acceleration) ? m.acceleration < 0 : null],
       ["زخم 5 دقائق هابط", finite(m.momentum5m) ? m.momentum5m <= -0.20 : null],
       ["زخم 15 دقيقة هابط", finite(m.momentum15m) ? m.momentum15m <= -0.15 : null],
-      ["السعر أسفل VWAP", finite(m.vwap) && typeof m.aboveVwap === "boolean" ? !m.aboveVwap : null],
+      ["السعر أسفل VWAP", m.vwapCoverageFull && finite(m.vwap) && typeof m.aboveVwap === "boolean" ? !m.aboveVwap : null],
       ["الحجم أعلى من المتوسط 1.5×", finite(m.volumeRatio) ? m.volumeRatio >= 1.5 : null],
-      ["كسر / اقتراب من قاع اليوم", finite(m.priorLow) ? (!!m.breakLod || !!m.nearLod) : null],
+      ["كسر / اقتراب من قاع اليوم", m.sessionCoverageFull && finite(m.priorLow) ? (!!m.breakLod || !!m.nearLod) : null],
       ["السبريد متاح ومقبول ≤ 0.50%", finite(m.spreadPct) ? m.spreadPct <= 0.50 : null]
     ];
 
@@ -461,7 +535,8 @@
       const stats = document.createElement("div"); stats.className = "momentum-setup-stats";
       const coverage = document.createElement("span"); coverage.textContent = "تحقق " + setup.passed + " من " + setup.total + " شروط";
       const activity = document.createElement("span"); activity.textContent = m.activityScore == null ? "النشاط —" : "النشاط " + m.activityScore + "/100";
-      stats.append(coverage, activity); card.appendChild(stats);
+      const confidence = document.createElement("span"); confidence.textContent = m.dataConfidence == null ? "ثقة البيانات —" : "ثقة البيانات " + m.dataConfidence + "/100";
+      stats.append(coverage, activity, confidence); card.appendChild(stats);
       const explanation = document.createElement("p"); explanation.className = "momentum-setup-explanation"; explanation.textContent = setup.summary; card.appendChild(explanation);
       if (setup.checks && setup.checks.length) {
         const list = document.createElement("ul"); list.className = "momentum-setup-checks";
@@ -494,7 +569,7 @@
     if (!momentumSymbols.length) {
       const tr = document.createElement("tr");
       tr.appendChild(cell("لسه مفيش أسهم. اكتب رمز واضغط إضافة للسكانر.", "momentum-empty"));
-      tr.firstChild.colSpan = 12;
+      tr.firstChild.colSpan = 13;
       body.appendChild(tr);
       renderTradeSetups();
       return;
@@ -510,11 +585,16 @@
       tr.appendChild(cell(signedPct(m.momentum5m), Number(m.momentum5m) > 0 ? "mom-green" : Number(m.momentum5m) < 0 ? "mom-red" : "mom-muted", "ltr"));
       tr.appendChild(cell(signedPct(m.momentum15m), Number(m.momentum15m) > 0 ? "mom-green" : Number(m.momentum15m) < 0 ? "mom-red" : "mom-muted", "ltr"));
       tr.appendChild(cell(m.volumeRatio == null ? "—" : m.volumeRatio.toFixed(1) + "×", m.volumeRatio >= 3 ? "mom-green" : "", "ltr"));
-      tr.appendChild(cell(m.vwap ? (m.aboveVwap ? "فوق " : "تحت ") + "$" + fmt(m.vwap) : "—", m.aboveVwap ? "mom-green" : "mom-red", "ltr"));
-      const breakout = m.breakHod ? "اختراق HOD" : m.breakLod ? "كسر LOD" : m.nearHod ? "قرب HOD" : m.nearLod ? "قرب LOD" : m.error || "داخل النطاق";
+      const vwapText = m.vwap ? (m.aboveVwap ? "فوق " : "تحت ") + "$" + fmt(m.vwap) + (m.vwapCoverageFull ? "" : " · جزئي") : "—";
+      tr.appendChild(cell(vwapText, m.aboveVwap ? "mom-green" : m.aboveVwap === false ? "mom-red" : "mom-muted", "ltr"));
+      const breakout = m.sessionCoverageFull === false ? "بيانات جلسة جزئية" : m.breakHod ? "اختراق HOD" : m.breakLod ? "كسر LOD" : m.nearHod ? "قرب HOD" : m.nearLod ? "قرب LOD" : m.error || "داخل النطاق";
       tr.appendChild(cell(breakout, m.breakHod ? "mom-green" : m.breakLod ? "mom-red" : "mom-muted"));
       tr.appendChild(cell(m.spreadPct == null ? "—" : m.spreadPct.toFixed(3) + "%", m.spreadPct != null && m.spreadPct >= 0.50 ? "mom-red" : "", "ltr"));
       tr.appendChild(cell(m.activityScore == null ? (m.error || "بانتظار البيانات") : m.activityScore + "/100 · " + (m.stale ? "قديم" : m.direction), trendClass));
+      const confidenceLabel = m.dataConfidence == null ? "—" : m.dataConfidence + "/100 · " + (m.dataConfidence >= 65 ? "جيدة" : m.dataConfidence >= 45 ? "متوسطة" : "ضعيفة");
+      const confidenceCell = cell(confidenceLabel, m.dataConfidence >= 65 ? "mom-green" : m.dataConfidence >= 45 ? "mom-muted" : "mom-red");
+      confidenceCell.title = (m.coverageLabel || "بيانات غير محددة") + (m.sessionCoverageFull ? " · تمت مراقبة الجلسة من الافتتاح" : " · الشموع المرصودة لا تغطي الجلسة كاملة");
+      tr.appendChild(confidenceCell);
       const action = document.createElement("td");
       const remove = document.createElement("button");
       remove.type = "button"; remove.className = "mom-remove"; remove.textContent = "حذف";
@@ -599,7 +679,8 @@
       const m = momentumMetrics[sym];
       if (m) {
         const quoteTime = q.t ? Date.parse(q.t) : NaN;
-        const quoteFresh = Number.isFinite(quoteTime) && Date.now() - quoteTime <= 5 * 60000;
+        const quoteFresh = Number.isFinite(quoteTime) && Date.now() - quoteTime <= 120000 &&
+          (!q.dataQuality || q.dataQuality.freshness === "fresh");
         if (quoteFresh && Number(q.price) > 0) {
           m.price = Number(q.price);
           if (m.velocityReferenceClose > 0) m.velocity1m = pctChange(m.price, m.velocityReferenceClose);
@@ -608,13 +689,13 @@
           }
           if (m.momentum5ReferenceClose > 0) m.momentum5m = pctChange(m.price, m.momentum5ReferenceClose);
           if (m.momentum15ReferenceClose > 0) m.momentum15m = pctChange(m.price, m.momentum15ReferenceClose);
-          m.breakHod = m.priorHigh !== null && m.priorHigh !== undefined && m.price > m.priorHigh;
-          m.breakLod = m.priorLow !== null && m.priorLow !== undefined && m.price < m.priorLow;
-          m.nearHod = m.priorHigh !== null && m.priorHigh !== undefined && !m.breakHod && m.price >= m.priorHigh * 0.998;
-          m.nearLod = m.priorLow !== null && m.priorLow !== undefined && !m.breakLod && m.price <= m.priorLow * 1.002;
-          m.aboveVwap = m.vwap !== null && m.price >= m.vwap;
+          m.breakHod = !!m.sessionCoverageFull && m.priorHigh !== null && m.priorHigh !== undefined && m.price > m.priorHigh;
+          m.breakLod = !!m.sessionCoverageFull && m.priorLow !== null && m.priorLow !== undefined && m.price < m.priorLow;
+          m.nearHod = !!m.sessionCoverageFull && m.priorHigh !== null && m.priorHigh !== undefined && !m.breakHod && m.price >= m.priorHigh * 0.998;
+          m.nearLod = !!m.sessionCoverageFull && m.priorLow !== null && m.priorLow !== undefined && !m.breakLod && m.price <= m.priorLow * 1.002;
+          m.aboveVwap = m.vwap !== null ? m.price >= m.vwap : null;
           m.direction = (m.momentum5m !== null && m.momentum5m > 0.15 && m.aboveVwap) ? "صاعد" :
-            (m.momentum5m !== null && m.momentum5m < -0.15 && !m.aboveVwap) ? "هابط" : "مختلط";
+            (m.momentum5m !== null && m.momentum5m < -0.15 && m.aboveVwap === false) ? "هابط" : "مختلط";
         }
         const bid = Number(q.bid), ask = Number(q.ask);
         if (bid > 0 && ask >= bid) {
@@ -624,6 +705,9 @@
             sendMomentumAlert(sym, "spread", "تحذير: السبريد اتسع إلى " + m.spreadPct.toFixed(3) + "%.", 10 * 60000, "");
           }
         }
+        m.dataQuality = q.dataQuality || m.dataQuality || {};
+        m.coverageLabel = (q.dataQuality && q.dataQuality.coverageLabel) || m.coverageLabel || "IEX فقط — تغطية جزئية";
+        m.dataConfidence = momentumDataConfidence(q, m.barMeta, m.ageMin, !!m.sessionCoverageFull, m.barsObserved || 0);
         m.activityScore = activityScoreFor(m);
         m.setup = deriveTradeSetup(m);
         evaluateMomentumAlerts(m);
@@ -637,7 +721,7 @@
     const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15000) });
     const payload = await response.json();
     if (!response.ok || payload.error) throw new Error(payload.error || "تعذر جلب الشموع");
-    return payload.bars || [];
+    return { bars: mergeAndCacheMomentumBars(sym, payload.bars || []), meta: payload.meta || {} };
   }
   async function refreshMomentumBars(force) {
     if (!isMonitorLeader || momentumBusy || !momentumSymbols.length) return;
@@ -650,8 +734,8 @@
       while (cursor < symbols.length) {
         const sym = symbols[cursor++];
         try {
-          const bars = await fetchMomentumBars(sym);
-          const m = calculateMomentum(sym, bars, momentumQuotes[sym]);
+          const barPayload = await fetchMomentumBars(sym);
+          const m = calculateMomentum(sym, barPayload.bars, momentumQuotes[sym], barPayload.meta);
           momentumMetrics[sym] = m;
           evaluateMomentumAlerts(m);
         } catch (error) {
@@ -666,6 +750,41 @@
     const status = el("mom_status");
     if (status) status.textContent = "آخر تحديث فني " + new Date().toLocaleTimeString("ar-EG") + " · كل دقيقة تقريبًا";
   }
+  async function runMomentumDiscovery() {
+    const button = el("mom_discover_btn");
+    const status = el("mom_discover_status");
+    const host = el("mom_discover_rows");
+    if (!button || !host) return;
+    button.disabled = true;
+    if (status) status.textContent = "بجلب مرشحي النشاط من بيانات نهاية اليوم...";
+    host.textContent = "";
+    try {
+      const response = await fetch(API + "/api/discover?minPrice=0.25&maxPrice=20&minVolume=50000&minDollarVolume=100000&minMovePct=3&limit=40", { cache: "no-store", signal: AbortSignal.timeout(25000) });
+      const payload = await response.json();
+      if (!response.ok || !payload.ok) throw new Error(payload.error || "تعذر جلب المرشحين");
+      if (!payload.candidates || !payload.candidates.length) {
+        if (status) status.textContent = "لم تظهر أسهم تطابق الفلاتر في جلسة " + (payload.date || "المصدر") + ".";
+        return;
+      }
+      payload.candidates.forEach((item) => {
+        const row = document.createElement("div"); row.className = "mom-discovery-row";
+        const main = document.createElement("div"); main.className = "mom-discovery-main";
+        const sym = document.createElement("strong"); sym.textContent = item.symbol; sym.dir = "ltr";
+        const meta = document.createElement("small"); meta.textContent = "إغلاق $" + fmt(item.close) + " · حجم " + fmtBig(item.volume) + " · قيمة تداول $" + fmtBig(item.dollarVolume);
+        main.append(sym, meta);
+        const change = document.createElement("span"); change.className = item.changePct >= 0 ? "mom-green" : "mom-red"; change.textContent = (item.changePct > 0 ? "+" : "") + item.changePct.toFixed(2) + "%";
+        const note = document.createElement("small"); note.className = "mom-discovery-float"; note.textContent = "نشاط سعري مرشح · Float غير مؤكد";
+        const add = document.createElement("button"); add.type = "button"; add.className = "mom-discovery-add"; add.textContent = "＋ أضف للرادار"; add.dataset.addMomentum = item.symbol;
+        row.append(main, change, note, add); host.appendChild(row);
+      });
+      if (status) status.textContent = "بيانات نهاية يوم " + payload.date + " · " + payload.count + " مرشحًا. القائمة لا تؤكد الـ Low Float.";
+    } catch (error) {
+      if (status) status.textContent = error.message + (String(error.message).includes("MASSIVE_API_KEY") ? " — أضف المفتاح المجاني إلى Cloudflare Secret." : "");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function addMomentumSymbol() {
     const input = el("mom_symbol");
     if (!input) return;
@@ -683,6 +802,16 @@
     if (isMonitorLeader) refreshMomentumBars(true);
   }
   function bindMomentumUI() {
+    const discoverBtn = el("mom_discover_btn");
+    if (discoverBtn) discoverBtn.addEventListener("click", runMomentumDiscovery);
+    const discoverRows = el("mom_discover_rows");
+    if (discoverRows) discoverRows.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-add-momentum]");
+      if (!button) return;
+      const input = el("mom_symbol");
+      if (input) input.value = button.dataset.addMomentum;
+      addMomentumSymbol();
+    });
     const form = el("mom_add_form");
     if (form) form.addEventListener("submit", (event) => { event.preventDefault(); addMomentumSymbol(); });
     const refresh = el("mom_refresh");

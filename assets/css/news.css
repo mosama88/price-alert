@@ -864,3 +864,37 @@
         align-self: stretch;
     }
 }
+
+
+/* ===== SEC official filings ===== */
+.news-filings { margin-top:18px; }
+.news-filings-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.news-filings-head h2 { margin:0; font-size:17px; }
+.news-filings-head p { color:var(--muted); font-size:11px; line-height:1.7; margin:5px 0 0; }
+.news-filings-button { border:1px solid #2a8068; background:#10372f; color:#29e0a1; border-radius:10px; padding:9px 13px; cursor:pointer; font:700 11px Tahoma,Arial,sans-serif; }
+.news-filings-status { margin-top:10px; color:var(--muted); font-size:11px; line-height:1.8; }
+.news-filings-list { display:grid; gap:8px; margin-top:10px; }
+.news-filing-card { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; border:1px solid var(--line); border-inline-start:4px solid var(--blue); border-radius:11px; padding:11px 13px; background:var(--panel2); }
+.news-filing-main { display:grid; gap:4px; }
+.news-filing-main strong { font-size:12px; color:var(--txt); }
+.news-filing-meta { color:var(--muted); font-size:10px; }
+.news-filing-card a { color:var(--blue); font-size:11px; text-decoration:none; white-space:nowrap; }
+.news-filing-card a:hover { text-decoration:underline; }
+[data-theme="light"] .news-filings-button { background:#e4f6ee; color:#067a55; border-color:#9fd8c1; }
+[data-theme="light"] .news-filing-card { background:#fff; }
+
+.news-key-note {
+    border: 1px solid rgba(41, 224, 161, .22);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+    color: var(--muted, #91a4bf);
+    background: rgba(41, 224, 161, .045);
+    font-size: 11px;
+    line-height: 1.8;
+}
+[data-theme="light"] .news-key-note {
+    background: #eef8f4;
+    border-color: #c3e6d8;
+}
+.news-filings-button:disabled { opacity: .55; cursor: wait; }

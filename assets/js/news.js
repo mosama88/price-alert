@@ -2,14 +2,15 @@
 (function () {
     'use strict';
 
-    var API = 'https://finnhub.io/api/v1/';
+    var API = 'https://falling-wildflower-192ebid-ask.osamaanit.workers.dev';
     var MAX_SYMS = 15;
     var DAYS_BACK = 4;
     var MAX_ITEMS = 30;
     var MIN_SCORE = 25;
 
     var $ = function (id) { return document.getElementById(id); };
-    var form = $('nw_f'), inSymbol = $('nw_sym_input'), inKey = $('nw_key');
+    var form = $('nw_f'), inSymbol = $('nw_sym_input');
+    var secBtn = $('sec_load_btn'), secMsg = $('sec_msg'), secList = $('sec_list');
     var addBtn = $('nw_add_btn'), symbolsTable = $('nw_syms_table'), countEl = $('nw_count');
     var btn = $('nw_btn'), msg = $('nw_msg'), list = $('nw_list');
     var watchlist = [];
@@ -68,14 +69,18 @@
         return n;
     }
 
-    function getJSON(path, params, key) {
-        var q = new URLSearchParams(params);
-        q.set('token', key);
-        return fetch(API + path + '?' + q.toString()).then(function (r) {
-            if (r.status === 401 || r.status === 403) throw new Error('مفتاح Finnhub غير صحيح أو غير مسموح له بالخدمة المطلوبة.');
-            if (r.status === 429) throw new Error('تم تجاوز حد الطلبات المجاني من Finnhub. استنى شوية وجرب تاني.');
-            if (!r.ok) throw new Error('خطأ من Finnhub (' + r.status + ')');
-            return r.json();
+    function getJSON(path, params) {
+        var q = new URLSearchParams(params || {});
+        return fetch(API + path + (q.toString() ? '?' + q.toString() : ''), {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(12000)
+        }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (data) {
+                if (!r.ok || data.ok === false) {
+                    throw new Error(data.error || ('Worker HTTP ' + r.status));
+                }
+                return data;
+            });
         });
     }
 
@@ -96,17 +101,6 @@
         });
     }
 
-    function companyName(sym, key) {
-        var cached = store('nw_name_' + sym);
-        if (cached) return Promise.resolve(cached);
-        return getJSON('stock/profile2', { symbol: sym }, key).then(function (p) {
-            var name = (p && p.name || '')
-                .replace(/[,.]?\s+(inc|corp|corporation|co|company|ltd|plc|holdings?|group|motor)\b\.?/gi, '')
-                .trim();
-            if (name) store('nw_name_' + sym, name);
-            return name;
-        }).catch(function () { return ''; });
-    }
 
     function escapeRegExp(s) {
         return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -179,26 +173,29 @@
 
     function dateStr(d) { return d.toISOString().slice(0, 10); }
 
-    function loadSymbol(sym, key) {
+    function loadSymbol(sym) {
         var to = new Date();
         var from = new Date(to.getTime() - DAYS_BACK * 864e5);
-        return Promise.all([
-            getJSON('company-news', { symbol: sym, from: dateStr(from), to: dateStr(to) }, key),
-            getJSON('quote', { symbol: sym }, key),
-            companyName(sym, key)
-        ]).then(function (res) {
-            var quote = res[1] || {};
+        return getJSON('/api/news-stock', {
+            symbol: sym,
+            from: dateStr(from),
+            to: dateStr(to)
+        }).then(function (payload) {
+            var quote = payload.quote || {};
             var move = Number.isFinite(Number(quote.dp)) ? Number(quote.dp) : null;
+            var profile = payload.profile || {};
+            var company = (profile.name || '').replace(/[,.]?\s+(inc|corp|corporation|co|company|ltd|plc|holdings?|group|motor)\b\.?/gi, '').trim();
+            store('nw_name_' + sym, company);
             var now = Date.now() / 1000;
-            return (res[0] || []).map(function (item) {
-                var analysis = analyze(item, sym, res[2] || '', now);
+            return (payload.news || []).map(function (item) {
+                var analysis = analyze(item, sym, company, now);
                 return {
                     syms: [sym],
-                    moves: [move], // للعرض فقط، ولا تدخل في درجة أهمية الخبر
+                    moves: [move],
                     headline: item.headline || '',
                     summary: item.summary || '',
                     url: item.url,
-                    source: item.source,
+                    source: item.source || 'Finnhub',
                     time: item.datetime,
                     score: analysis.score,
                     tags: analysis.tags,
@@ -384,27 +381,38 @@
         msg.textContent = 'تمت إضافة ' + sym + ' إلى قائمة الأسهم.';
     }
 
+    function mapInBatches(items, size, mapper) {
+        var out = [];
+        var index = 0;
+        function next() {
+            var batch = items.slice(index, index + size);
+            index += size;
+            if (!batch.length) return Promise.resolve(out);
+            return Promise.all(batch.map(mapper)).then(function (results) {
+                out = out.concat(results);
+                return next();
+            });
+        }
+        return next();
+    }
+
     function run(event) {
         event.preventDefault();
-        var key = inKey.value.trim();
         var symbols = watchlist.slice();
-
         if (!symbols.length) { msg.textContent = 'أضف سهمًا واحدًا على الأقل إلى الجدول أولًا.'; return; }
-        if (!key) { msg.textContent = 'اكتب مفتاح Finnhub الأول.'; return; }
 
-        store('nw_key', key);
         saveWatchlist();
         btn.disabled = true;
         list.textContent = '';
-        msg.textContent = 'بجيب أخبار الأسهم وبقيّم أهميتها...';
+        msg.textContent = 'بجيب الأخبار من Cloudflare Worker وبقيّم أهميتها...';
 
         var errors = [];
-        Promise.all(symbols.map(function (sym) {
-            return loadSymbol(sym, key).catch(function (error) {
+        mapInBatches(symbols, 3, function (sym) {
+            return loadSymbol(sym).catch(function (error) {
                 errors.push(sym + ': ' + (error instanceof TypeError ? 'مشكلة في الاتصال' : error.message));
                 return [];
             });
-        })).then(function (groups) {
+        }).then(function (groups) {
             var all = [].concat.apply([], groups)
                 .filter(function (item) { return item.score >= MIN_SCORE && item.headline; })
                 .sort(function (a, b) { return b.score - a.score || b.time - a.time; });
@@ -429,9 +437,57 @@
         });
     }
 
-    if (!form || !inSymbol || !inKey || !addBtn || !symbolsTable || !btn || !msg || !list) return;
+    function loadSecFilings() {
+        if (!watchlist.length) {
+            if (secMsg) secMsg.textContent = 'أضف الأسهم لقائمة المتابعة أولًا.';
+            return;
+        }
+        if (!secBtn || !secList || !secMsg) return;
+        secBtn.disabled = true;
+        secList.textContent = '';
+        secMsg.textContent = 'جاري جلب الإفصاحات الرسمية من SEC...';
+        var errors = [];
+        mapInBatches(watchlist.slice(), 3, function (sym) {
+            return getJSON('/api/sec-filings', { symbol: sym }).catch(function (err) {
+                errors.push(sym + ': ' + err.message);
+                return null;
+            });
+        }).then(function (results) {
+            var total = 0;
+            results.forEach(function (payload) {
+                if (!payload || !Array.isArray(payload.filings)) return;
+                payload.filings.forEach(function (filing) {
+                    total++;
+                    var card = el('article', 'news-filing-card');
+                    var main = el('div', 'news-filing-main');
+                    main.appendChild(el('strong', '', payload.symbol + ' — ' + (filing.label || filing.form || 'إفصاح رسمي')));
+                    main.appendChild(el('span', 'news-filing-meta', (filing.form || '') + ' • تاريخ الإيداع: ' + (filing.filingDate || 'غير متاح')));
+                    card.appendChild(main);
+                    if (/^https:\/\//i.test(filing.url || '')) {
+                        var link = el('a', '', 'فتح الإفصاح الأصلي ↗');
+                        link.href = filing.url;
+                        link.target = '_blank';
+                        link.rel = 'noopener noreferrer';
+                        card.appendChild(link);
+                    }
+                    secList.appendChild(card);
+                });
+            });
+            if (!total) secMsg.textContent = errors.length
+                ? 'تعذر تحميل بعض الإفصاحات: ' + errors.join(' | ')
+                : 'لم يتم العثور على إفصاحات من الأنواع المحددة خلال آخر 180 يومًا للأسهم المختارة.';
+            else secMsg.textContent = 'تم العثور على ' + total + ' إفصاح رسمي من SEC EDGAR.' + (errors.length ? ' • أخطاء: ' + errors.join(' | ') : '');
+        }).catch(function (err) {
+            secMsg.textContent = 'تعذر تحميل إفصاحات SEC: ' + err.message;
+        }).then(function () {
+            secBtn.disabled = false;
+        });
+    }
+
+    if (!form || !inSymbol || !addBtn || !symbolsTable || !btn || !msg || !list) return;
     injectStyle();
-    inKey.value = store('nw_key') || '';
+    // Remove any old browser-stored Finnhub token from the previous UI version.
+    try { localStorage.removeItem('nw_key'); } catch (e) { }
     var savedSymbols = store('nw_syms');
     watchlist = parseSymbols(savedSymbols === null ? 'AAPL, TSLA, NVDA, AMD, F' : savedSymbols);
     renderWatchlist();
@@ -453,4 +509,5 @@
         msg.textContent = 'تم حذف ' + sym + ' من قائمة الأسهم.';
     });
     form.addEventListener('submit', run);
+    if (secBtn) secBtn.addEventListener('click', loadSecFilings);
 })();

@@ -1,0 +1,179 @@
+/* ===== US exchange holiday calendar ===== */
+#holidays {
+  margin: 0 0 18px;
+  padding: 19px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel);
+  scroll-margin-top: 84px;
+}
+.holiday-heading,
+.holiday-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.holiday-heading .section { margin: 0; }
+.holiday-intro {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 7px 0 0;
+}
+.holiday-period,
+.holiday-next-label {
+  color: var(--muted);
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.holiday-today {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-inline-start: 5px solid var(--green);
+  border-radius: 14px;
+  background: var(--panel2);
+}
+.holiday-today.is-closed {
+  border-color: color-mix(in srgb, var(--red) 42%, var(--line));
+  border-inline-start-color: var(--red);
+  background: color-mix(in srgb, var(--red) 7%, var(--panel2));
+}
+.holiday-today.is-early {
+  border-color: color-mix(in srgb, var(--gold) 45%, var(--line));
+  border-inline-start-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 7%, var(--panel2));
+}
+.holiday-today.is-weekend {
+  border-inline-start-color: var(--gold);
+}
+.holiday-status-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--green) 12%, var(--panel));
+  font-size: 21px;
+}
+.is-closed .holiday-status-icon { background: color-mix(in srgb, var(--red) 12%, var(--panel)); }
+.is-early .holiday-status-icon,
+.is-weekend .holiday-status-icon { background: color-mix(in srgb, var(--gold) 12%, var(--panel)); }
+.holiday-status-copy { min-width: 0; flex: 1; }
+.holiday-status-kicker {
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+.holiday-status-title {
+  color: var(--txt);
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.5;
+}
+.holiday-status-detail {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+  margin-top: 4px;
+}
+.holiday-status-date {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 5px;
+}
+.holiday-list-head { margin: 20px 0 10px; }
+.holiday-list-head h3 { margin: 0; font-size: 14px; }
+.holiday-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.holiday-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel2);
+}
+.holiday-item.is-today { outline: 1px solid var(--blue); outline-offset: -1px; }
+.holiday-item-main { min-width: 0; }
+.holiday-item-title {
+  color: var(--txt);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.5;
+}
+.holiday-item-en { color: var(--muted); font-size: 10px; margin-top: 2px; }
+.holiday-item-date { color: var(--muted); font-size: 11px; margin-top: 5px; }
+.holiday-kind {
+  flex: none;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, var(--panel));
+}
+.holiday-kind.early {
+  color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 12%, var(--panel));
+}
+.holiday-empty {
+  grid-column: 1 / -1;
+  padding: 14px;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.8;
+}
+.holiday-sources {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.holiday-sources a { color: var(--blue); text-decoration: none; }
+.holiday-sources a:hover { text-decoration: underline; }
+.holiday-sources p {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  line-height: 1.7;
+}
+.holiday-source-sep { opacity: .55; }
+.holiday-loader { color: var(--muted); font-size: 12px; }
+:root[data-theme="light"] .holiday-period,
+:root[data-theme="light"] .holiday-next-label,
+:root[data-theme="light"] .holiday-item { background: var(--panel2); }
+:root[data-theme="light"] .holiday-today.is-closed { background: #fff1f2; }
+:root[data-theme="light"] .holiday-today.is-early,
+:root[data-theme="light"] .holiday-today.is-weekend { background: #fff8e8; }
+@media (max-width: 800px) {
+  #holidays { scroll-margin-top: 120px; }
+  .holiday-list { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  #holidays { padding: 14px; }
+  .holiday-today { padding: 12px; }
+  .holiday-status-title { font-size: 14px; }
+  .holiday-item { align-items: flex-start; }
+}
