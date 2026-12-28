@@ -155,7 +155,8 @@
     const snapshot = readJson(MOMENTUM_SNAPSHOT_KEY, null);
     if (snapshot && snapshot.data && typeof snapshot.data === "object") {
       momentumMetrics = snapshot.data;
-      momentumSymbols = cleanMomentumSymbols(snapshot.symbols || momentumSymbols);
+      // القائمة المحفوظة هي المصدر الوحيد؛ اللقطة القديمة ماترجّعش سهم محذوف
+      momentumSymbols = cleanMomentumSymbols(readJson(MOMENTUM_KEY, momentumSymbols));
       renderMomentum();
     }
   }
@@ -629,6 +630,7 @@
     return true;
   }
   function sendMomentumAlert(sym, type, message, cooldownMs, uniqueSuffix) {
+    if (!momentumSymbols.includes(sym)) return; // اتحذف أثناء التحديث
     const key = [sym, type, uniqueSuffix || ""].join(":");
     if (!cooldownAllows(key, cooldownMs)) return;
     beep([sym]);
@@ -1022,6 +1024,7 @@
   }
 
   function evaluate(a, d) {
+    if (!alerts.some((x) => x.id === a.id)) return; // التنبيه اتحذف أثناء الفحص
     if (!d || !d.price) {
       a.error = "مفيش سعر للرمز ده، اتأكد منه";
       return;
@@ -1293,6 +1296,24 @@
       save();
       render();
     });
+  }
+
+  // زرار مسح الكاش: التنبيهات وقايمة الرادار والإعدادات بتفضل زي ما هي
+  if (muteAllBtn) {
+    const cacheBtn = document.createElement("button");
+    cacheBtn.type = "button";
+    cacheBtn.className = muteAllBtn.className;
+    cacheBtn.textContent = "مسح الكاش";
+    cacheBtn.addEventListener("click", () => {
+      try {
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith(MOMENTUM_BAR_CACHE_PREFIX) ||
+            [MOMENTUM_SNAPSHOT_KEY, MOMENTUM_COOLDOWN_KEY, MONITOR_LOCK_KEY].includes(k))
+          .forEach((k) => localStorage.removeItem(k));
+      } catch (e) {}
+      location.reload();
+    });
+    muteAllBtn.after(cacheBtn);
   }
 
   const testBtn = el("al_test");
